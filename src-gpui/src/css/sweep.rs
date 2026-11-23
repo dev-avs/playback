@@ -7,13 +7,12 @@
 //! the text drawn as a mask in black (Blink's text-clip phase). That coverage is the black-text one:
 //! a white gradient clipped to `Wild ill` has exactly `color: #000`'s alpha (0/255 apart, mass 75393),
 //! where `color: #fff` has 92874; text gamma/contrast depends on the colour, so the lit and dim parts
-//! cannot be GPUI glyphs in their own colours (a white glyph is up to 100/255 heavier at its edges).
+//! cannot be glyphs drawn in their own colours (a white glyph is up to 100/255 heavier at its edges).
 //! GPUI's per-run HighlightStyle cannot cut a glyph either (gotcha 7.1), and the sweep's edge crosses
 //! glyphs on every frame. So the sweep is baked on the CPU, per pixel:
-//! - coverage: each glyph's DirectWrite mask (`text_shadow::glyph_masks`, made as gpui makes them)
-//!   through gpui's own glyph shader for black text (gpui-0.2.2 alpha_correction.hlsl, shaders.hlsl:1116-1120:
-//!   `enhance_contrast` and `apply_alpha_correction` at brightness 0, with the system's gamma and
-//!   grayscale contrast as gpui reads them), glyphs combined src-over, as the mask layer does;
+//! - coverage: each glyph's mask as Skia makes it (`text_shadow::glyph_masks`) through Skia's
+//!   pre-blend table for black text (`text::preblend`), glyphs combined src-over, as the mask layer
+//!   does;
 //! - × the box: the gradient is painted over the border box only (a glyph's part below it stays
 //!   unpainted, src/App.css:495-500), with the box's area coverage at its fractional edges;
 //! - × the gradient at the pixel centre: CSS Images 3 §3.1 (direction (sin θ, −cos θ), length
@@ -22,8 +21,8 @@
 //! The text-shadow layers (`text_shadow`) are painted over it, as Blink paints the text (and its
 //! shadows) after the background.
 
-use super::text::{shape, Shaped, Style};
-use super::text_shadow::{self, glyph_masks, masks_key, paint_baked, paint_shadows, with_dw, TextShadow};
+use super::text::{preblend, shape, Shaped, Style};
+use super::text_shadow::{self, glyph_masks, masks_key, paint_baked, paint_shadows, TextShadow};
 use gpui::{
     px, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, Rgba,
     SharedString, Window,
@@ -46,16 +45,6 @@ pub fn lyric(angle: f32, lit: Rgba, gp: f32, soft: f32, dim_alpha: f32) -> Sweep
     Sweep { angle, lit, lit_at: gp, dim: Rgba { r: 1.0, g: 1.0, b: 1.0, a: dim_alpha }, dim_at: gp + soft }
 }
 
-/// gpui's monochrome sprite alpha for a black glyph (alpha_correction.hlsl `apply_contrast_and_gamma_correction`
-/// with color (0, 0, 0): brightness 0, `light_on_dark_contrast` = contrast × saturate(4 × .75)).
-fn black_coverage(sample: f32, g: [f32; 4], contrast: f32) -> f32 {
-    let k = contrast;
-    let c = sample * (k + 1.0) / (sample * k + 1.0);
-    // `(g.x × b + g.y) × c + (g.z × b + g.w)` at b = 0
-    let correction = g[1] * c + g[3];
-    (c + c * (1.0 - c) * correction).clamp(0.0, 1.0)
-}
-
 /// The gradient's premultiplied colour at `t` (fraction of the gradient line).
 fn color_at(s: &Sweep, t: f32) -> [f32; 4] {
     let pm = |c: Rgba| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
@@ -72,14 +61,15 @@ fn color_at(s: &Sweep, t: f32) -> [f32; 4] {
 }
 
 /// Bakes the clipped gradient: box `b` in device px; straight BGRA over the masks' bounds.
-fn bake(masks: &[text_shadow::Mask], b: Bounds<f32>, s: &Sweep, g: [f32; 4], contrast: f32) -> Option<((i32, i32, usize, usize), Vec<u8>)> {
+fn bake(masks: &[text_shadow::Mask], b: Bounds<f32>, s: &Sweep) -> Option<((i32, i32, usize, usize), Vec<u8>)> {
     let (x0, y0, w, h) = text_shadow::bounds_of(masks)?;
+    let black = preblend(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
     let mut cov = vec![0.0f32; w * h];
     for m in masks {
         for j in 0..m.h {
             let row = (m.y - y0) as usize + j;
             for i in 0..m.w {
-                let c = black_coverage(m.a[j * m.w + i] as f32 / 255.0, g, contrast);
+                let c = black[m.a[j * m.w + i] as usize] as f32 / 255.0;
                 let d = &mut cov[row * w + (m.x - x0) as usize + i];
                 *d = c + *d * (1.0 - c);
             }
@@ -127,7 +117,6 @@ pub fn paint(sh: &Shaped, bounds: Bounds<Pixels>, line_box: f32, s: &Sweep, wind
         .map(|v| v.to_bits())
         .collect();
     let (k, ox, oy) = masks_key(&masks, &extra);
-    let (g, contrast) = with_dw(|dw| (dw.gamma_ratios, dw.contrast));
     let baked = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 512 {
@@ -135,7 +124,7 @@ pub fn paint(sh: &Shaped, bounds: Bounds<Pixels>, line_box: f32, s: &Sweep, wind
         }
         c.entry(k)
             .or_insert_with(|| {
-                bake(&masks, b, s, g, contrast).map(|(r, bgra)| {
+                bake(&masks, b, s).map(|(r, bgra)| {
                     let img = image::RgbaImage::from_raw(r.2 as u32, r.3 as u32, bgra).expect("bake size");
                     ((r.0 - ox, r.1 - oy, r.2, r.3), Arc::new(RenderImage::new(vec![image::Frame::new(img)])))
                 })

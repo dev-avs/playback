@@ -245,8 +245,8 @@ fn layer(grid: Grid, shape: &RRect, blur_px: f32) -> Vec<f32> {
     out
 }
 
-/// Composite the layers (first on top) and return straight-alpha BGRA bytes.
-fn compose(grid: Grid, layers: &[(Rgba, Vec<f32>)]) -> Vec<u8> {
+/// Composite the layers (first on top): premultiplied RGBA, 0..1.
+fn compose_premul(grid: Grid, layers: &[(Rgba, Vec<f32>)]) -> Vec<[f32; 4]> {
     let n = grid.w * grid.h;
     let mut acc = vec![[0.0f32; 4]; n];
     for (c, a) in layers.iter().rev() {
@@ -259,7 +259,13 @@ fn compose(grid: Grid, layers: &[(Rgba, Vec<f32>)]) -> Vec<u8> {
             d[3] = sa + d[3] * (1.0 - sa);
         }
     }
-    let mut out = Vec::with_capacity(n * 4);
+    acc
+}
+
+/// Composite the layers (first on top) and return straight-alpha BGRA bytes.
+fn compose(grid: Grid, layers: &[(Rgba, Vec<f32>)]) -> Vec<u8> {
+    let acc = compose_premul(grid, layers);
+    let mut out = Vec::with_capacity(acc.len() * 4);
     for p in acc {
         let a = p[3];
         let un = |v: f32| if a > 0.0 { ((v / a) * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
@@ -269,7 +275,7 @@ fn compose(grid: Grid, layers: &[(Rgba, Vec<f32>)]) -> Vec<u8> {
 }
 
 /// Outer layers of a box at `b` (device px) with radii `r` (device px): the grid and its BGRA pixels.
-fn bake_outer(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec<u8>)> {
+fn bake_outer(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec<(Rgba, Vec<f32>)>)> {
     let bx = RRect::new(b.origin.x, b.origin.y, b.size.width, b.size.height, r);
     let shapes: Vec<(Shadow, RRect)> = shadows
         .iter()
@@ -299,11 +305,11 @@ fn bake_outer(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec
             (s.color, a)
         })
         .collect();
-    Some((grid, compose(grid, &layers)))
+    Some((grid, layers))
 }
 
 /// Inset layers of a box at `b` (device px): drawn inside the box only.
-fn bake_inset(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec<u8>)> {
+fn bake_inset(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec<(Rgba, Vec<f32>)>)> {
     let bx = RRect::new(b.origin.x, b.origin.y, b.size.width, b.size.height, r);
     let list: Vec<&Shadow> = shadows.iter().filter(|s| s.inset && s.color.a > 0.0).collect();
     if list.is_empty() {
@@ -325,7 +331,15 @@ fn bake_inset(b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(Grid, Vec
             (s.color, a)
         })
         .collect();
-    Some((grid, compose(grid, &layers)))
+    Some((grid, layers))
+}
+
+/// The outer or inset layers of a box at `b` (device px, on the grid of the caller's bake) with radii
+/// `r` and `shadows` (device px), premultiplied: (x0, y0, columns, rows, pixels). For `css::scale`'s
+/// composited bake.
+pub(super) fn premul(inset: bool, b: Bounds<f32>, r: Radii, shadows: &[Shadow]) -> Option<(i32, i32, usize, usize, Vec<[f32; 4]>)> {
+    let out = if inset { bake_inset(b, r, shadows) } else { bake_outer(b, r, shadows) };
+    out.map(|(g, layers)| (g.x, g.y, g.w, g.h, compose_premul(g, &layers)))
 }
 
 thread_local! {
@@ -367,7 +381,8 @@ pub(super) fn paint(inset: bool, bounds: Bounds<Pixels>, radii: Radii, shadows: 
         c.entry(k)
             .or_insert_with(|| {
                 let out = if inset { bake_inset(local, r, &scaled) } else { bake_outer(local, r, &scaled) };
-                out.map(|(g, bgra)| {
+                out.map(|(g, layers)| {
+                    let bgra = compose(g, &layers);
                     let img = image::RgbaImage::from_raw(g.w as u32, g.h as u32, bgra).expect("bake size");
                     (g, Arc::new(RenderImage::new(vec![image::Frame::new(img)])))
                 })

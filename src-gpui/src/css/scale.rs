@@ -25,18 +25,20 @@
 //! `opacity` (clamped to [0, 1] as CSS does) multiplies every painted colour.
 //! Children are not clipped (no scaled box the app has overflows its parent).
 //!
-//! Limits:
-//! - `opacity` fades each primitive, where CSS fades the composited group: where nodes overlap
-//!   (the stand-in over the pill) a partly faded frame is lighter in CSS (scale-pill-in f001).
+//! A box with `opacity` below 1, or marked `composited` (its scale or opacity is animated), is
+//! painted as one layer instead (`paint_layer`): its pieces rasterized on the CPU as Skia draws them,
+//! composited src-over in 8 bits, resampled bilinearly at the layer's screen offset when composited,
+//! faded as a group and painted as one image (measured on scale-pill-in and scale-pill-pop,
+//! parity/plan.md "Phase 4 fixes").
 
-use super::rounded::{clamp, corners, Radii};
+use super::rounded::{clamp, corners, mask_at, Radii};
 use super::shadow::{self, Shadow};
 use super::text::{self as css_text, Style};
 use gpui::{
     canvas, div, fill, point, prelude::*, px, quad, size, AnyElement, App, Bounds, Div, Element, ElementId,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Rgba, SharedString, Window,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, RenderImage, Rgba, SharedString, Window,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 /// What a node paints.
 enum Paint {
@@ -94,7 +96,7 @@ pub fn scale(s: f32, opacity: f32, root: Node) -> Scale {
     let mut nodes = Vec::new();
     let main = build(root, &mut nodes);
     // CSS clamps opacity to [0, 1] (a springy keyframe overshoots it)
-    Scale { s, opacity: opacity.clamp(0.0, 1.0), main, nodes }
+    Scale { s, opacity: opacity.clamp(0.0, 1.0), main, nodes, composited: false }
 }
 
 /// The node's unscaled layout element (with a bounds-recording canvas), its paint list entries in
@@ -120,6 +122,16 @@ pub struct Scale {
     /// The unscaled tree: laid out and prepainted (its canvases record the bounds), never painted.
     main: AnyElement,
     nodes: Vec<(Paint, Rc<Cell<Option<Bounds<Pixels>>>>)>,
+    composited: bool,
+}
+
+impl Scale {
+    /// The scale or opacity is driven by a running CSS animation or transition (`css::keyframes`
+    /// `active`, `Tween::active`): Chromium composites the box then (see `paint_layer`).
+    pub fn composited(mut self, yes: bool) -> Self {
+        self.composited = yes;
+        self
+    }
 }
 
 impl IntoElement for Scale {
@@ -148,6 +160,9 @@ impl Element for Scale {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
+        if self.composited || self.opacity < 1.0 {
+            return self.paint_layer(bounds, window);
+        }
         let (s, o) = (self.s, self.opacity);
         // transform-origin 50% 50%
         let c = point(f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0, f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0);
@@ -184,6 +199,155 @@ impl Element for Scale {
                 }
             }
         }
+    }
+}
+
+/// Premultiplied RGBA pixels (0..1) on [x, x + w) × [y, y + h) of a device-px grid.
+pub(super) struct Piece {
+    pub x: i32,
+    pub y: i32,
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[f32; 4]>,
+}
+
+impl Piece {
+    /// `c` × each pixel's coverage.
+    fn fill((x, y, w, h, cov): (i32, i32, usize, usize, Vec<f32>), c: Rgba) -> Piece {
+        let px = cov
+            .iter()
+            .map(|v| {
+                let a = c.a * v;
+                [c.r * a, c.g * a, c.b * a, a]
+            })
+            .collect();
+        Piece { x, y, w, h, px }
+    }
+}
+
+/// An unrounded rect at (x, y, w, h) of the grid: each pixel's covered area (Skia's AA rect).
+fn rect_cover(x: f32, y: f32, w: f32, h: f32) -> (i32, i32, usize, usize, Vec<f32>) {
+    let (gx, gy) = (x.floor() as i32, y.floor() as i32);
+    let (cw, ch) = (((x + w).ceil() as i32 - gx).max(0) as usize, ((y + h).ceil() as i32 - gy).max(0) as usize);
+    let span = |p: i32, a: f32, b: f32| ((p as f32 + 1.0).min(b) - (p as f32).max(a)).clamp(0.0, 1.0);
+    let mut out = Vec::with_capacity(cw * ch);
+    for j in 0..ch {
+        for i in 0..cw {
+            out.push(span(gx + i as i32, x, x + w) * span(gy + j as i32, y, y + h));
+        }
+    }
+    (gx, gy, cw, ch, out)
+}
+
+impl Scale {
+    /// The scaled box as one layer (measured on scale-pill-in and scale-pill-pop, parity/plan.md
+    /// "Phase 4 fixes"). CSS `opacity` below 1 fades the box's painted group as one (a saveLayer), and
+    /// a box whose scale or opacity is animated is a composited layer: Chromium (cc, software
+    /// compositor) rasterizes it at the frame's scale on its own pixel grid (the layer's origin on a
+    /// whole pixel of it, the content at `(p − origin) × s`), in 8 bits, and draws that bitmap at the
+    /// layer's fractional screen offset with bilinear filtering, × the opacity.
+    /// So the pieces are rasterized here on the CPU as Skia draws them (rounded fills with
+    /// `rounded::mask_at`'s path coverage, unrounded fills by area, shadows as `css::shadow` bakes
+    /// them, text through `css::text`'s glyph coverage), composited src-over, resampled when
+    /// composited, faded, and painted as one image.
+    fn paint_layer(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let (s, o, sf) = (self.s, self.opacity, window.scale_factor());
+        let (lx, ly) = (f32::from(bounds.origin.x) * sf, f32::from(bounds.origin.y) * sf);
+        let (cx, cy) = (f32::from(bounds.size.width) * sf / 2.0, f32::from(bounds.size.height) * sf / 2.0);
+        // screen = layer origin + c (1 − s) + content (transform-origin 50% 50%)
+        let (tx, ty) = (lx + cx * (1.0 - s), ly + cy * (1.0 - s));
+        // a saveLayer draws on the screen's grid, a composited layer on its own
+        let (ox, oy) = if self.composited { (0.0, 0.0) } else { (tx, ty) };
+        let mut pieces = Vec::new();
+        for (p, at) in &self.nodes {
+            let Some(b) = at.get() else { continue };
+            let x = (f32::from(b.origin.x) * sf - lx) * s + ox;
+            let y = (f32::from(b.origin.y) * sf - ly) * s + oy;
+            let (w, h) = (f32::from(b.size.width) * sf * s, f32::from(b.size.height) * sf * s);
+            match p {
+                Paint::Box { bg, radii, shadows } => {
+                    let r = clamp(radii.map(|v| v * sf * s), w, h);
+                    let k = sf * s;
+                    let scaled: Vec<Shadow> =
+                        shadows.iter().map(|sh| Shadow { x: sh.x * k, y: sh.y * k, blur: sh.blur * k, spread: sh.spread * k, ..*sh }).collect();
+                    let rb = Bounds { origin: point(x, y), size: size(w, h) };
+                    // CSS paint order: outer shadows, background, inset shadows
+                    if let Some((x, y, w, h, px)) = shadow::premul(false, rb, r, &scaled) {
+                        pieces.push(Piece { x, y, w, h, px });
+                    }
+                    if let Some(c) = bg {
+                        let cov = if r.iter().all(|v| *v == 0.0) { rect_cover(x, y, w, h) } else { mask_at(x, y, w, h, r) };
+                        pieces.push(Piece::fill(cov, *c));
+                    }
+                    if let Some((x, y, w, h, px)) = shadow::premul(true, rb, r, &scaled) {
+                        pieces.push(Piece { x, y, w, h, px });
+                    }
+                }
+                Paint::Text { text, style } => {
+                    let line = css_text::shape(text, style, window);
+                    let origin = point(px(x / sf), px(y / sf));
+                    pieces.extend(line.premul(origin, line.line_box(style.line_height), s, style.color, window));
+                }
+            }
+        }
+        if pieces.is_empty() {
+            return;
+        }
+        // the layer's bitmap: the pieces src-over in paint order, stored in 8 bits
+        let x0 = pieces.iter().map(|p| p.x).min().unwrap_or(0);
+        let y0 = pieces.iter().map(|p| p.y).min().unwrap_or(0);
+        let x1 = pieces.iter().map(|p| p.x + p.w as i32).max().unwrap_or(0);
+        let y1 = pieces.iter().map(|p| p.y + p.h as i32).max().unwrap_or(0);
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut acc = vec![[0.0f32; 4]; w * h];
+        for p in &pieces {
+            for j in 0..p.h {
+                let row = (p.y - y0) as usize + j;
+                for i in 0..p.w {
+                    let src = p.px[j * p.w + i];
+                    let d = &mut acc[row * w + (p.x - x0) as usize + i];
+                    for k in 0..4 {
+                        d[k] = src[k] + d[k] * (1.0 - src[3]);
+                    }
+                }
+            }
+        }
+        for d in acc.iter_mut() {
+            for v in d.iter_mut() {
+                *v = (*v * 255.0).round().clamp(0.0, 255.0) / 255.0;
+            }
+        }
+        let (gx, gy, gw, gh, out) = if self.composited {
+            // the bitmap's pixel (i, j) has its centre at (t + x0 + i + ½, ..) on screen; bilinear
+            let (fx, fy) = (tx + x0 as f32, ty + y0 as f32);
+            let (gx, gy) = (fx.floor() as i32, fy.floor() as i32);
+            let (gw, gh) = (w + 2, h + 2);
+            let at = |i: i32, j: i32| if i >= 0 && j >= 0 && (i as usize) < w && (j as usize) < h { acc[j as usize * w + i as usize] } else { [0.0; 4] };
+            let mut out = vec![[0.0f32; 4]; gw * gh];
+            for j in 0..gh {
+                for i in 0..gw {
+                    let (u, v) = ((gx + i as i32) as f32 - fx, (gy + j as i32) as f32 - fy);
+                    let (iu, iv) = (u.floor() as i32, v.floor() as i32);
+                    let (a, b) = (u - iu as f32, v - iv as f32);
+                    let (p00, p10, p01, p11) = (at(iu, iv), at(iu + 1, iv), at(iu, iv + 1), at(iu + 1, iv + 1));
+                    for k in 0..4 {
+                        out[j * gw + i][k] = (p00[k] * (1.0 - a) + p10[k] * a) * (1.0 - b) + (p01[k] * (1.0 - a) + p11[k] * a) * b;
+                    }
+                }
+            }
+            (gx, gy, gw, gh, out)
+        } else {
+            (x0, y0, w, h, acc)
+        };
+        let mut bgra = Vec::with_capacity(gw * gh * 4);
+        for p in &out {
+            let a = (p[3] * o * 255.0).round().clamp(0.0, 255.0);
+            let un = |v: f32| if a > 0.0 { (v * o * 255.0 / a * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+            bgra.extend_from_slice(&[un(p[2]), un(p[1]), un(p[0]), a as u8]);
+        }
+        let img = image::RgbaImage::from_raw(gw as u32, gh as u32, bgra).expect("layer size");
+        let at = Bounds { origin: point(px(gx as f32 / sf), px(gy as f32 / sf)), size: size(px(gw as f32 / sf), px(gh as f32 / sf)) };
+        let _ = window.paint_image(at, Default::default(), Arc::new(RenderImage::new(vec![image::Frame::new(img)])), 0, false);
     }
 }
 

@@ -52,9 +52,17 @@ pub fn clamp(r: Radii, w: f32, h: f32) -> Radii {
 /// alone: within 20/255 (r 10) and 15/255 (r 13) on the top corners, up to 32/255 on the bottom ones (Skia's
 /// scanline order; not modelled), where the circle is off by up to 52/255.
 pub fn clip_mask(w: f32, h: f32, radii: Radii) -> Vec<f32> {
+    mask_at(0.0, 0.0, w, h, radii).4
+}
+
+/// `clip_mask` for a box at a fractional position (x, y) of the pixel grid: the same coverage, on the
+/// grid's pixels [floor(x), ceil(x + w)) × [floor(y), ceil(y + h)). Returns (x0, y0, columns, rows,
+/// coverage). Also the coverage of a rounded fill (Skia fills it as the same path; `css::scale`).
+pub fn mask_at(x: f32, y: f32, w: f32, h: f32, radii: Radii) -> (i32, i32, usize, usize, Vec<f32>) {
     let r = clamp(radii, w, h);
     let corners = r.map(chords);
-    let (cw, ch) = (w.ceil() as usize, h.ceil() as usize);
+    let (gx, gy) = (x.floor() as i32, y.floor() as i32);
+    let (cw, ch) = (((x + w).ceil() as i32 - gx).max(0) as usize, ((y + h).ceil() as i32 - gy).max(0) as usize);
     // per corner: whether (x, y) in box coordinates is inside it, in that corner's own frame (x, y from its sides)
     let local = |k: usize, x: f32, y: f32| match k {
         0 => (x, y),
@@ -65,8 +73,9 @@ pub fn clip_mask(w: f32, h: f32, radii: Radii) -> Vec<f32> {
     let mut out = Vec::with_capacity(cw * ch);
     for j in 0..ch {
         for i in 0..cw {
-            let (fx, fy) = (i as f32, j as f32);
-            let area = ((fx + 1.0).min(w) - fx).clamp(0.0, 1.0) * ((fy + 1.0).min(h) - fy).clamp(0.0, 1.0);
+            // the pixel's corner in box coordinates
+            let (fx, fy) = ((gx + i as i32) as f32 - x, (gy + j as i32) as f32 - y);
+            let area = ((fx + 1.0).min(w) - fx.max(0.0)).clamp(0.0, 1.0) * ((fy + 1.0).min(h) - fy.max(0.0)).clamp(0.0, 1.0);
             let near = (0..4).any(|k| {
                 let (a, b) = local(k, fx + 0.5, fy + 0.5);
                 r[k] > 0.0 && a < r[k] + 1.0 && b < r[k] + 1.0
@@ -80,7 +89,7 @@ pub fn clip_mask(w: f32, h: f32, radii: Radii) -> Vec<f32> {
             for sy in 0..N {
                 for sx in 0..N {
                     let (x, y) = (fx + (sx as f32 + 0.5) / N as f32, fy + (sy as f32 + 0.5) / N as f32);
-                    if x > w || y > h {
+                    if x < 0.0 || y < 0.0 || x > w || y > h {
                         continue;
                     }
                     let inside = (0..4).all(|k| {
@@ -93,7 +102,7 @@ pub fn clip_mask(w: f32, h: f32, radii: Radii) -> Vec<f32> {
             out.push(hit as f32 / (N * N) as f32);
         }
     }
-    out
+    (gx, gy, cw, ch, out)
 }
 
 /// One corner of radius `rad` in its own frame (the corner at the origin, the box towards +x, +y): the

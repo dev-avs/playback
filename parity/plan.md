@@ -365,6 +365,26 @@ unchanged (33 pass; scale-pill-in and scale-pill-pop as accepted in slice B; tex
 soft). `parity-diff.mjs --self-test` exit 0, `cargo test` (src-gpui 26, logic all ok),
 `--selftest-shell` 48/0, `--selftest-cards` 192/0.
 
+### Phase 4 fixes (2026-11-22, 49/49 pass)
+Closed the three remaining primitive failures (`scale-pill-in`, `scale-pill-pop`, `text-label`) with
+no threshold or harness changes:
+- **Scale composited layer** (`css/scale.rs`, `css/rounded.rs` `mask_at`, `css/shadow.rs` `premul`,
+  `primitives.rs`): a box with `opacity < 1` or `composited(true)` (running scale/opacity animation)
+  rasterizes its pieces on the CPU (path coverage for rounded fills, area coverage for unrounded,
+  premultiplied shadows and baked glyphs), composites src-over in 8 bits, bilinearly resamples at the
+  layer's fractional screen offset when composited, fades as a group and paints as one image.
+- **Skia text rasterizer** (`css/text_shadow.rs`, `css/text.rs`, `css/sweep.rs`): DirectWrite masks
+  rasterized as Skia's `SkScalerContext_DW` (`DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE`, 3×1 averaged to
+  A8, `NATURAL_SYMMETRIC` / `NATURAL` via `gasp` and `maxp`), passed through Skia's sRGB pre-blend LUT
+  (`CONTRAST = 1.0`, `SkTMaskGamma<3, 3, 3>`) and blended in 8-bit (`SkBlendARGB32`) into a cached line
+  image (`sweep` uses the same black-text `preblend`).
+
+Results: **49/49 pass**, 0% untolerated soft on every case (`scale-pill-in` max 44 / 0% soft,
+`scale-pill-pop` max 50 / 0% soft, `text-label` max 0.1 / 0% soft; all `text-*` 0–0.3, `sweep-*`
+0.3–2.4, `glow-*` 0.8–4.4, all 0 edge px). Both sides byte-stable (285 PNGs each), `parity-diff.mjs
+--self-test` 19/19, `cargo test` (src-gpui 26, logic 49), `--selftest-shell` 48/0, `--selftest-cards`
+192/0.
+
 ## Phases 5–7: screens
 Slices of 20–40 ledger rows, in port.md §5 order. Estimate: widget ~15 slices, settings ~15, other
 windows ~6. Each slice: worker → review by a different worker (rerun diffs + 5 spot checks) → rows

@@ -24,14 +24,25 @@
 //!   `ShapedLine::paint` centres the unrounded metrics instead;
 //! - `letter-spacing` is added after every character, the last one included (`ShapeResultSpacing`);
 //! - Skia draws a glyph at x rounded to a quarter pixel (the position + 1/8, floored to 1/4) and y
-//!   rounded to a whole pixel (axis-aligned subpixel text), where `Window::paint_glyph` floors both: the
-//!   paint adds 1/8 px and 1/2 px before handing GPUI the origin.
+//!   rounded to a whole pixel (axis-aligned subpixel text): the paint adds 1/8 px and 1/2 px, then
+//!   floors (`text_shadow::glyph_masks`);
+//! - the glyphs are Skia's DirectWrite masks (`text_shadow::Dw::raster`: ClearType coverage averaged
+//!   to A8, symmetric rendering for the app's fonts), each coverage through Skia's sRGB pre-blend
+//!   table for the text colour (`preblend`, contrast 1), blended 8-bit onto a transparent bitmap
+//!   (`bake`) and painted as one image per line. GPUI's own glyph rasterizer drew stem edges up to
+//!   46/255 lighter (text-label; parity/plan.md "Phase 4 fixes"). Emoji are still GPUI's colour glyphs.
 
+use super::text_shadow;
 use gpui::{
     point, px, App, Bounds, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, TextRun, Window,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, RenderImage, Rgba, SharedString, TextRun, Window,
 };
-use std::{borrow::Cow, cell::RefCell, collections::HashSet};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::{Arc, OnceLock},
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory5, DWRITE_CONTAINER_TYPE_WOFF2, DWRITE_FACTORY_TYPE_SHARED,
 };
@@ -351,23 +362,169 @@ impl Shaped {
     }
 
     /// Paints the line with its line box's top-left at `origin` (window px), scaled by `s` about that
-    /// point (1 = unscaled; a `css::scale` maps the box and passes its factor).
+    /// point (1 = unscaled; a `css::scale` maps the box and passes its factor). The glyphs are drawn
+    /// as Skia draws them (module doc): their masks (`text_shadow::glyph_masks`) baked into one image
+    /// (`bake`), cached per (masks, colour); emoji are gpui's colour glyphs.
     pub fn paint(&self, origin: Point<Pixels>, line_box: f32, s: f32, color: Hsla, window: &mut Window) {
         let sf = window.scale_factor();
         let size = px(self.size * s);
         let base = f32::from(origin.y) + self.baseline(line_box) * s;
-        // Skia's rounding (module doc), in device px; paint_glyph floors
+        // Skia's rounding (module doc), in device px; paint_emoji floors
         let y = ((base * sf + 0.5) / sf).into();
-        for g in &self.glyphs {
+        for g in self.glyphs.iter().filter(|g| g.is_emoji) {
             let x = ((f32::from(origin.x) + g.x * s) * sf + 0.125) / sf;
-            let at = point(px(x), px(y));
-            let _ = if g.is_emoji {
-                window.paint_emoji(at, g.font_id, g.id, size)
-            } else {
-                window.paint_glyph(at, g.font_id, g.id, size, color)
-            };
+            let _ = window.paint_emoji(point(px(x), px(y)), g.font_id, g.id, size);
+        }
+        let c = Rgba::from(color);
+        if c.a <= 0.0 {
+            return;
+        }
+        let masks = text_shadow::glyph_masks(&self.plain(), origin, line_box, s, window);
+        let (k, ox, oy) = text_shadow::masks_key(&masks, &[c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]);
+        let baked = BAKED.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache
+                .entry(k)
+                .or_insert_with(|| {
+                    bake(&masks, c).map(|((x, y, w, h), pm)| {
+                        // straight BGRA for gpui's image sprite
+                        let mut bgra = Vec::with_capacity(w * h * 4);
+                        for p in &pm {
+                            let un = |v: u8| if p[3] > 0 { (v as f32 * 255.0 / p[3] as f32).round().min(255.0) as u8 } else { 0 };
+                            bgra.extend_from_slice(&[un(p[2]), un(p[1]), un(p[0]), p[3]]);
+                        }
+                        let img = image::RgbaImage::from_raw(w as u32, h as u32, bgra).expect("text bake size");
+                        ((x - ox, y - oy, w, h), Arc::new(RenderImage::new(vec![image::Frame::new(img)])))
+                    })
+                })
+                .clone()
+        });
+        if let Some((b, img)) = baked {
+            text_shadow::paint_baked((b.0 + ox, b.1 + oy, b.2, b.3), img, window);
         }
     }
+
+    /// The line without its emoji (they are not mask glyphs).
+    fn plain(&self) -> Cow<'_, Shaped> {
+        if self.glyphs.iter().any(|g| g.is_emoji) {
+            Cow::Owned(Shaped { glyphs: self.glyphs.iter().filter(|g| !g.is_emoji).copied().collect(), ..self.clone() })
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+
+    /// The glyphs as `paint` draws them in `color`, as one premultiplied piece on the device-px grid,
+    /// for `css::scale`'s layer bake.
+    pub(super) fn premul(&self, origin: Point<Pixels>, line_box: f32, s: f32, color: Hsla, window: &Window) -> Option<super::scale::Piece> {
+        let masks = text_shadow::glyph_masks(&self.plain(), origin, line_box, s, window);
+        let ((x, y, w, h), pm) = bake(&masks, Rgba::from(color))?;
+        let px = pm.iter().map(|p| p.map(|v| v as f32 / 255.0)).collect();
+        Some(super::scale::Piece { x, y, w, h, px })
+    }
+}
+
+thread_local! {
+    static BAKED: RefCell<HashMap<Vec<u32>, Option<((i32, i32, usize, usize), Arc<RenderImage>)>>> = RefCell::new(HashMap::new());
+}
+
+/// Skia's text contrast in Chromium (Electron 43, Windows), measured (parity/plan.md "Phase 4
+/// fixes"): black text (the sweep's clip mask) matches only contrast 1 (max 0.6/255, against 26/255
+/// at .5 and 43/255 at 0). White text has no contrast (it tapers off to 0 at white) and matches only
+/// the sRGB mask gamma (text-label: max 0.2/255, against 16/255 for a 2.2 power curve and 60/255 for
+/// the system's DirectWrite gamma 1.8).
+const CONTRAST: f32 = 1.0;
+
+/// `SkSRGBColorSpaceLuminance::toLuma` (SkMaskGamma.cpp).
+fn srgb_to_luma(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `SkSRGBColorSpaceLuminance::fromLuma`.
+fn srgb_from_luma(l: f32) -> f32 {
+    if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// SkMaskGamma.cpp `SkTMaskGamma_build_correcting_lut` for source luminance `src_i` (paint and device
+/// gamma sRGB): the coverage that, blended linearly by the blitter, gives what a gamma-correct blend
+/// over the guessed destination would.
+fn correcting_lut(src_i: u8) -> [u8; 256] {
+    let src = src_i as f32 / 255.0;
+    let lin_src = srgb_to_luma(src);
+    // the destination is guessed as the source's inverse
+    let dst = 1.0 - src;
+    let lin_dst = srgb_to_luma(dst);
+    // the contrast tapers off as the source becomes white
+    let contrast = CONTRAST * lin_dst;
+    let mut t = [0u8; 256];
+    for (i, v) in t.iter_mut().enumerate() {
+        let raw = i as f32 / 255.0;
+        // apply_contrast
+        let a = raw + (1.0 - raw) * contrast * raw;
+        let r = if (src - dst).abs() < 1.0 / 256.0 {
+            a
+        } else {
+            let out = srgb_from_luma(lin_src * a + (1.0 - a) * lin_dst);
+            (out - dst) / (src - dst)
+        };
+        // sk_float_round2int
+        *v = (255.0 * r + 0.5).floor().clamp(0.0, 255.0) as u8;
+    }
+    t
+}
+
+/// `SkColor4f::toSkColor`'s 8-bit channel.
+fn c8(v: f32) -> u32 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u32
+}
+
+/// The A8 pre-blend table Skia applies to a glyph mask for text in `color` (SkScalerContext.cpp
+/// `GetMaskPreBlend`): one of `SkTMaskGamma<3, 3, 3>`'s eight, by the colour's luminance
+/// (`SkComputeLuminance`, reduced to 3 bits: `SkMaskGamma::CanonicalColor`).
+pub(super) fn preblend(color: Rgba) -> &'static [u8; 256] {
+    static TABLES: OnceLock<[[u8; 256]; 8]> = OnceLock::new();
+    // sk_t_scale255<3>
+    let tables = TABLES.get_or_init(|| std::array::from_fn(|i| correcting_lut(((i << 5) | (i << 2) | (i >> 1)) as u8)));
+    let lum = (c8(color.r) * 54 + c8(color.g) * 183 + c8(color.b) * 19) >> 8;
+    &tables[(lum >> 5) as usize]
+}
+
+/// `masks` drawn in `color` as Skia's raster draws A8 glyphs onto a transparent bitmap, each glyph
+/// over the ones before it: every coverage through `preblend`, then SkBlitMask_D32.cpp `D32_A8_Color`
+/// (`SkBlendARGB32(SkPreMultiplyColor(color), dst, aa)`, 8-bit). Premultiplied RGBA over the masks'
+/// bounds.
+pub(super) fn bake(masks: &[text_shadow::Mask], color: Rgba) -> Option<((i32, i32, usize, usize), Vec<[u8; 4]>)> {
+    let (x0, y0, w, h) = text_shadow::bounds_of(masks)?;
+    let lut = preblend(color);
+    let a = c8(color.a);
+    // SkPreMultiplyColor (SkMulDiv255Round)
+    let mul_div_255 = |v: u32| {
+        let p = v * a + 128;
+        (p + (p >> 8)) >> 8
+    };
+    let src = [mul_div_255(c8(color.r)), mul_div_255(c8(color.g)), mul_div_255(c8(color.b)), a];
+    let mut out = vec![[0u8; 4]; w * h];
+    for m in masks {
+        for j in 0..m.h {
+            let row = (m.y - y0) as usize + j;
+            for i in 0..m.w {
+                let aa = lut[m.a[j * m.w + i] as usize] as u32;
+                if aa == 0 {
+                    continue;
+                }
+                let d = &mut out[row * w + (m.x - x0) as usize + i];
+                // SkBlendARGB32
+                let src_scale = aa + 1;
+                let dst_scale = 256 - ((src[3] * src_scale) >> 8);
+                for k in 0..4 {
+                    d[k] = ((src[k] * src_scale + d[k] as u32 * dst_scale) >> 8) as u8;
+                }
+            }
+        }
+    }
+    Some(((x0, y0, w, h), out))
 }
 
 /// One line of text (`white-space: nowrap`) as an element: laid out at its Blink size (inline size by

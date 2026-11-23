@@ -13,11 +13,11 @@
 //! - a shadow without a blur is the text drawn normally in the shadow colour (no mask filter);
 //! - layers: the last listed at the bottom, then the text on top (also over a `background-clip: text`
 //!   fill, which is the element's background: `sweep`).
-//! GPUI's glyph rasterizer is crate-private (gpui-0.2.2 text_system.rs:309), so the glyph masks come
-//! from DirectWrite here, made exactly as gpui makes them (direct_write.rs:700-799: the same font
-//! faces, rendering mode, grid fit, grayscale antialiasing and quarter-pixel subpixel variants), at the
-//! positions `Shaped::paint` puts the glyphs. A shadow is baked on the CPU into one image and painted
-//! as a sprite, cached per (glyphs, sub-pixel positions, shadow).
+//! The glyph masks come from DirectWrite here, made as Skia's DirectWrite scaler makes them (`Dw::raster`;
+//! gpui's own rasterizer is crate-private, gpui-0.2.2 text_system.rs:309, and rasterizes differently), at
+//! the positions `Shaped::paint` puts the glyphs. The text itself is drawn from the same masks
+//! (`text::bake`). A shadow is baked on the CPU into one image and painted as a sprite, cached per
+//! (glyphs, sub-pixel positions, shadow).
 
 use super::shadow;
 use super::text::{shape, Shaped, Style};
@@ -63,9 +63,6 @@ pub(super) struct Dw {
     faces: HashMap<usize, IDWriteFontFace3>,
     /// (font id, glyph id, size bits, scale bits, subpixel variant) → mask relative to the floored origin
     masks: HashMap<(usize, u32, u32, u32, u8), Option<Rc<Mask>>>,
-    /// gpui's text gamma ratios and grayscale contrast (directx_renderer.rs:608-618), for `sweep`
-    pub(super) gamma_ratios: [f32; 4],
-    pub(super) contrast: f32,
 }
 
 impl Dw {
@@ -83,15 +80,7 @@ impl Dw {
             let mut system = None;
             factory.GetSystemFontCollection(false, &mut system, true)?;
             let system = system.expect("system font collection").GetFontSet()?;
-            let params: IDWriteRenderingParams1 = factory.CreateRenderingParams()?.cast()?;
-            Ok(Dw {
-                factory,
-                sets: [custom, system],
-                faces: HashMap::new(),
-                masks: HashMap::new(),
-                gamma_ratios: gamma_ratios(params.GetGamma()),
-                contrast: params.GetGrayscaleEnhancedContrast(),
-            })
+            Ok(Dw { factory, sets: [custom, system], faces: HashMap::new(), masks: HashMap::new() })
         }
     }
 
@@ -116,15 +105,33 @@ impl Dw {
         Some(face)
     }
 
-    /// direct_write.rs:700-799 `create_glyph_run_analysis`, `raster_bounds`, `rasterize_monochrome`.
+    /// One glyph's coverage as Skia's DirectWrite scaler makes it for Chromium (SkScalerContext_DW.cpp
+    /// constructor and `generateImage`; measured on the text-* cases, parity/plan.md "Phase 4 fixes"):
+    /// Chromium's text is subpixel-antialiased, and on a layer without a pixel geometry (a transparent
+    /// one) Skia makes the A8 mask from the LCD one (`kGenA8FromLCD_Flag`), so DirectWrite rasterizes
+    /// the glyph as ClearType (`DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE`, a `DWRITE_TEXTURE_CLEARTYPE_3x1`
+    /// texture) and each pixel is its three subpixels' integer mean (`RGBToA8`: `(r + g + b) / 3`). The
+    /// rendering mode is Skia's: `NATURAL_SYMMETRIC` when the font's `gasp` table is version 1 at the
+    /// rounded size, the size is over 20px or the font is not hinted (`is_hinted`: a TrueType `maxp`
+    /// with `maxSizeOfInstructions` > 0), else `NATURAL`; grid fitting on (hinting is not none);
+    /// natural measuring; the em size is the device size (`fTextSizeRender`) with no further
+    /// transform, and the quarter-pixel subpixel position is the glyph's advance offset.
+    /// gpui's rasterizer (direct_write.rs:700-799) uses grayscale antialiasing and its own glyph
+    /// shader gamma: up to 46/255 lighter at stem edges on text-label.
     fn raster(face: &IDWriteFontFace3, factory: &IDWriteFactory5, glyph: u16, size: f32, sf: f32, sub_x: u8) -> Option<Mask> {
+        let real = size * sf;
+        let mode = if real > 20.0 || gasp_version_at(face, real.round().max(1.0) as u16) >= Some(1) || !is_hinted(face) {
+            DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC
+        } else {
+            DWRITE_RENDERING_MODE1_NATURAL
+        };
         unsafe {
             let ids = [glyph];
             let advance = [0.0f32];
-            let offset = [DWRITE_GLYPH_OFFSET::default()];
+            let offset = [DWRITE_GLYPH_OFFSET { advanceOffset: sub_x as f32 / 4.0, ascenderOffset: 0.0 }];
             let run = DWRITE_GLYPH_RUN {
                 fontFace: std::mem::transmute_copy(face),
-                fontEmSize: size,
+                fontEmSize: real,
                 glyphCount: 1,
                 glyphIndices: ids.as_ptr(),
                 glyphAdvances: advance.as_ptr(),
@@ -132,38 +139,69 @@ impl Dw {
                 isSideways: BOOL(0),
                 bidiLevel: 0,
             };
-            let transform = DWRITE_MATRIX { m11: sf, m12: 0.0, m21: 0.0, m22: sf, dx: 0.0, dy: 0.0 };
-            // SUBPIXEL_VARIANTS_X = 4, SUBPIXEL_VARIANTS_Y = 1 on Windows (text_system.rs:44-51)
-            let ox = sub_x as f32 / 4.0 / sf;
-            let mut mode = DWRITE_RENDERING_MODE1::default();
-            let mut grid = DWRITE_GRID_FIT_MODE::default();
-            face.GetRecommendedRenderingMode(
-                size,
-                96.0,
-                96.0,
-                Some(&transform),
-                false,
-                DWRITE_OUTLINE_THRESHOLD_ANTIALIASED,
-                DWRITE_MEASURING_MODE_NATURAL,
-                None,
-                &mut mode,
-                &mut grid,
-            )
-            .ok()?;
-            let mode = if mode == DWRITE_RENDERING_MODE1_OUTLINE { DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC } else { mode };
             let analysis = factory
-                .CreateGlyphRunAnalysis(&run, Some(&transform), mode, DWRITE_MEASURING_MODE_NATURAL, grid, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, ox, 0.0)
+                .CreateGlyphRunAnalysis(
+                    &run,
+                    None,
+                    mode,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    DWRITE_GRID_FIT_MODE_ENABLED,
+                    DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                    0.0,
+                    0.0,
+                )
                 .ok()?;
-            let b = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1).ok()?;
+            let b = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1).ok()?;
             if b.right <= b.left || b.bottom <= b.top {
                 return None;
             }
             let (w, h) = ((b.right - b.left) as usize, (b.bottom - b.top) as usize);
-            let mut a = vec![0u8; w * h];
-            analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &b as *const RECT, &mut a).ok()?;
+            let mut rgb = vec![0u8; w * h * 3];
+            analysis.CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &b as *const RECT, &mut rgb).ok()?;
+            let a = rgb.chunks_exact(3).map(|c| ((c[0] as u32 + c[1] as u32 + c[2] as u32) / 3) as u8).collect();
             Some(Mask { x: b.left, y: b.top, w, h, a })
         }
     }
+}
+
+/// A font table's bytes (big-endian, as stored).
+fn font_table(face: &IDWriteFontFace3, tag: &[u8; 4]) -> Option<Vec<u8>> {
+    unsafe {
+        let (mut data, mut size, mut ctx, mut exists) = (std::ptr::null_mut(), 0u32, std::ptr::null_mut(), BOOL(0));
+        face.TryGetFontTable(u32::from_le_bytes(*tag), &mut data, &mut size, &mut ctx, &mut exists).ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        let v = std::slice::from_raw_parts(data as *const u8, size as usize).to_vec();
+        face.ReleaseFontTable(ctx);
+        Some(v)
+    }
+}
+
+/// SkScalerContext_DW.cpp `get_gasp_range`: the `gasp` table's version, if it has a range for `ppem`
+/// (and is version 0 or 1).
+fn gasp_version_at(face: &IDWriteFontFace3, ppem: u16) -> Option<u16> {
+    let t = font_table(face, b"gasp")?;
+    let be = |o: usize| t.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let (version, ranges) = (be(0)?, be(2)?);
+    if version > 1 {
+        return None;
+    }
+    let mut min = -1i32;
+    for k in 0..ranges as usize {
+        let max = be(4 + k * 4)? as i32;
+        if min < ppem as i32 && ppem as i32 <= max {
+            return Some(version);
+        }
+        min = max;
+    }
+    None
+}
+
+/// SkScalerContext_DW.cpp `is_hinted`: a TrueType `maxp` (version 1.0) with instructions.
+fn is_hinted(face: &IDWriteFontFace3) -> bool {
+    let Some(t) = font_table(face, b"maxp") else { return false };
+    t.len() >= 32 && t[0..4] == [0, 1, 0, 0] && u16::from_be_bytes([t[26], t[27]]) != 0
 }
 
 thread_local! {
@@ -176,29 +214,6 @@ pub(super) fn with_dw<R>(f: impl FnOnce(&mut Dw) -> R) -> R {
         let dw = d.get_or_insert_with(|| Dw::new().expect("css::text_shadow: DirectWrite"));
         f(dw)
     })
-}
-
-/// directx_renderer.rs:621-655 `get_gamma_ratios` (from Windows Terminal's dwrite.cpp).
-fn gamma_ratios(gamma: f32) -> [f32; 4] {
-    const RATIOS: [[f32; 4]; 13] = [
-        [0.0000, 0.0000, 0.0000, 0.0000],
-        [0.0166, -0.0807, 0.2227, -0.0751],
-        [0.0350, -0.1760, 0.4325, -0.1370],
-        [0.0543, -0.2821, 0.6302, -0.1876],
-        [0.0739, -0.3963, 0.8167, -0.2287],
-        [0.0933, -0.5161, 0.9926, -0.2616],
-        [0.1121, -0.6395, 1.1588, -0.2877],
-        [0.1300, -0.7649, 1.3159, -0.3080],
-        [0.1469, -0.8911, 1.4644, -0.3234],
-        [0.1627, -1.0170, 1.6051, -0.3347],
-        [0.1773, -1.1420, 1.7385, -0.3426],
-        [0.1908, -1.2652, 1.8650, -0.3476],
-        [0.2031, -1.3864, 1.9851, -0.3501],
-    ];
-    const NORM13: f32 = ((0x10000 as f64) / (255.0 * 255.0) * 4.0) as f32;
-    const NORM24: f32 = ((0x100 as f64) / (255.0) * 4.0) as f32;
-    let r = RATIOS[((gamma * 10.0).round() as usize).clamp(10, 22) - 10];
-    [r[0] / 4.0 * NORM13, r[1] / 4.0 * NORM24, r[2] / 4.0 * NORM13, r[3] / 4.0 * NORM24]
 }
 
 /// The masks of `sh`'s glyphs as `Shaped::paint(origin, line_box, s, ..)` places them, in device px.

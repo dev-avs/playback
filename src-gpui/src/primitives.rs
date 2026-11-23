@@ -11,7 +11,7 @@ use crate::css::{
     Direction, Easing, Fill, HoverProp, Hover, Keyframes, Transition, Tween,
 };
 use crate::css::mask::{masked, LYRICS_PANEL};
-use crate::css::{filter, radial};
+use crate::css::{filter, keyframes, radial};
 use crate::css::scale::{self, scale};
 use crate::css::text::{self, LineHeight};
 use crate::css::sweep::{self, swept, Sweep};
@@ -261,22 +261,25 @@ impl Scene {
                 let anim = Animation::new(260.0, Easing::SPRINGY).fill(Fill::Both);
                 let o = Keyframes::new(vec![stop(0.0, 0.0f32), stop(1.0, 1.0)]).value_or(&anim, s, now, 1.0);
                 let k = Keyframes::new(vec![stop(0.0, 0.85f32), stop(1.0, 1.0)]).value_or(&anim, s, now, 1.0);
-                stage().child(scale(k, o, reset_pill(PILL_BG, PILL_EDGE, stand_in()))).into_any_element()
+                // a running scale / opacity animation: a composited layer (css::scale `composited`)
+                let pill = scale(k, o, reset_pill(PILL_BG, PILL_EDGE, stand_in())).composited(keyframes::active(&anim, s, now));
+                stage().child(pill).into_any_element()
             }
             Scene::PillPop { start, bg } => {
                 // src/windows/Settings.css:472-476 .st-reset-done .st-reset-pill: background (transitioned),
                 // box-shadow (not transitioned), st-reset-pop 380ms cubic-bezier(0.3, 1.6, 0.5, 1) both
-                let (edge, k) = match *start {
-                    None => (PILL_EDGE, 1.0),
+                let (edge, k, running) = match *start {
+                    None => (PILL_EDGE, 1.0, false),
                     Some(s) => {
                         let anim = Animation::new(380.0, Easing::SPRINGIER).fill(Fill::Both);
                         // src/windows/Settings.css:487-491 @keyframes st-reset-pop: 0% .94, 45% 1.1, 100% 1
                         let k = Keyframes::new(vec![stop(0.0, 0.94f32), stop(0.45, 1.1), stop(1.0, 1.0)]).value_or(&anim, s, now, 1.0);
-                        (PILL_DONE_EDGE, k)
+                        (PILL_DONE_EDGE, k, keyframes::active(&anim, s, now))
                     }
                 };
                 let bg = bg.value(now);
-                stage().child(scale(k, 1.0, reset_pill(bg, edge, stand_in()))).into_any_element()
+                // a running scale animation: a composited layer (css::scale `composited`)
+                stage().child(scale(k, 1.0, reset_pill(bg, edge, stand_in())).composited(running)).into_any_element()
             }
             Scene::Card { bg, opacity, .. } => stage()
                 .child(
