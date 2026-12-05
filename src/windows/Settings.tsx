@@ -445,7 +445,12 @@ function Preview(props: {
           </span>
         </div>
         <div
-          className={["st-pv-lyrics", s.lyricAlign === "center" && "centered", s.allCaps && "caps"]
+          className={[
+            "st-pv-lyrics",
+            s.lyricAlign === "center" && "centered",
+            s.allCaps && "caps",
+            s.italicLyrics && "italic",
+          ]
             .filter(Boolean)
             .join(" ")}
           lang={lang}

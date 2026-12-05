@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { useState, useEffect, useRef, useCallback, useMemo, Fragment } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, Fragment } from "react";
 import "./App.css";
 import {
   loadLyrics,
@@ -466,7 +466,7 @@ function Units({
 
     if (!letters || !win) {
       return (
-        <span key={i} className={`word${part}`} data-s={start.toFixed(3)} data-e={end.toFixed(3)}>
+        <span key={`w-${i}`} className={`word${part}`} data-s={start.toFixed(3)} data-e={end.toFixed(3)}>
           {w.text}
         </span>
       );
@@ -477,7 +477,7 @@ function Units({
     // reads as a continuation rather than a fresh start.
     return (
       <span
-        key={i}
+        key={`g-${i}`}
         className={`wordGroup${part}`}
         data-s={start.toFixed(3)}
         data-e={win.groupEnd.toFixed(3)}
@@ -536,8 +536,14 @@ export default function App() {
   const [lyricSize] = usePersisted(KEYS.lyricSize, DEFAULTS.lyricSize);
   const [panSpeed] = usePersisted(KEYS.panSpeed, DEFAULTS.panSpeed);
   const [animationStyle] = usePersisted(KEYS.animationStyle, DEFAULTS.animationStyle);
-  // the animator reads it every frame; the letter split reads it as a prop
-  useEffect(() => setAnimationStyle(animationStyle), [animationStyle]);
+  // the animator reads it every frame; the letter split reads it as a prop.
+  // Bumping animEpoch forces the rAF loop to re-collect units from the newly
+  // committed DOM whenever the split policy changes.
+  const animEpochRef = useRef(0);
+  useLayoutEffect(() => {
+    setAnimationStyle(animationStyle);
+    animEpochRef.current += 1;
+  }, [animationStyle]);
   const [lyricFont] = usePersisted(KEYS.lyricFont, DEFAULTS.lyricFont);
   const [alwaysOnTop] = usePersisted(KEYS.alwaysOnTop, DEFAULTS.alwaysOnTop);
   const [blurLines] = usePersisted(KEYS.blurLines, DEFAULTS.blurLines);
@@ -1594,6 +1600,7 @@ export default function App() {
     // upgrading mid-line) keeps the same line node but swaps its letters, so the
     // node check alone left the animator driving stale spans — overlapping text.
     let animLyrics = lyricsRef.current;
+    let animEpoch = animEpochRef.current;
 
     const tick = () => {
       updateLineHoverRef.current();
@@ -1656,16 +1663,19 @@ export default function App() {
 
       const unchanged =
         animLyrics === lyricsRef.current &&
+        animEpoch === animEpochRef.current &&
         nodes.length === anims.length &&
         nodes.every((n, i) => n === anims[i].node);
       if (!unchanged) {
         // Same moment, new lyrics (the romanize button, or a source upgrading
-        // mid-line): the new units start where the old ones were, not from
-        // unsung, so a toggle does not un-light the line and pop it back.
-        const swapped = animLyrics !== lyricsRef.current;
+        // mid-line) or a new animation style: the new units start where the old
+        // ones were, not from unsung, so a toggle does not un-light the line
+        // and pop it back.
+        const swapped = animLyrics !== lyricsRef.current || animEpoch !== animEpochRef.current;
         for (const a of anims) resetLine(a.words);
         anims = nodes.map((node) => ({ node, words: collectLine(node) }));
         animLyrics = lyricsRef.current;
+        animEpoch = animEpochRef.current;
         if (swapped) for (const a of anims) for (let k = 0; k < 40; k++) stepLine(a.words, lyricTime, 0.1);
       }
       for (const a of anims) stepLine(a.words, lyricTime, dt);
@@ -2346,6 +2356,7 @@ export default function App() {
                 className={[
                   "lyrics-inner",
                   lyricAlign === "center" && "centered",
+                  italicLyrics && "italic",
                   !showLineTimes && "no-ts",
                   hideGaps && "no-gaps",
                   hideBackingVocals && "no-bg",

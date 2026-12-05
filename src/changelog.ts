@@ -28,6 +28,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.6.6",
+    date: "2026-12-04",
+    changes: {
+      fixes: [
+        "Fixed italic lyrics clipping the slanted edges of letters on the active line and in Settings preview",
+        "Fixed switching between Playback and Spicy word animation mid-line leaving words unlit or misaligned",
+      ],
+    },
+  },
+  {
     version: "1.6.5",
     date: "2026-11-22",
     changes: {

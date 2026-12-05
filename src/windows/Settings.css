@@ -737,6 +737,11 @@
     text-shadow: 0 0 0.09em rgba(255, 255, 255, calc(var(--pv-glow, 0.35) * 0.4));
 }
 
+.st-pv-lyrics.italic .st-pv-line.current {
+    padding-inline: 0.25em;
+    margin-inline: -0.25em;
+}
+
 /* colour dot inside a Highlight colour chip */
 .st-swatch {
     display: inline-block;

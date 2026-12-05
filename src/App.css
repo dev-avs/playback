@@ -516,12 +516,23 @@ body {
     --unit-oy: 85%;
 }
 
+/* Italic/oblique glyphs slant past their advance box (top-right ascenders and
+   bottom-left descenders), and background-clip: text leaves anything outside
+   the unit's padding box unpainted. Pad both sides and pull the margin back so
+   spacing and wrapping stay identical, and pin .partOfWord's transform origin
+   back to the syllable joint. */
+.lyrics-inner.italic .lyric-line :is(.word, .letter) {
+    --unit-px: 0.28em;
+    padding-inline: var(--unit-px);
+    margin-inline: calc(-1 * var(--unit-px));
+}
+
 .lyric-line.opposite:dir(rtl) {
     text-align: left;
 }
 
 .lyric-line:dir(rtl) .partOfWord {
-    transform-origin: 0% var(--unit-oy, 85%);
+    transform-origin: var(--unit-px, 0%) var(--unit-oy, 85%);
 }
 
 .lyric-line:dir(rtl) .partOfWord + .partOfWord {
@@ -529,7 +540,7 @@ body {
 }
 
 .lyric-line:dir(rtl) .partOfWord + :is(.word, .wordGroup):not(.partOfWord) {
-    transform-origin: 100% var(--unit-oy, 85%);
+    transform-origin: calc(100% - var(--unit-px, 0em)) var(--unit-oy, 85%);
 }
 
 /* Per-language faces. The lang attribute comes from detectLyricLang(), which
@@ -1364,7 +1375,7 @@ body {
    parts from the centre, the last part from its left edge, so every part
    shrinks toward the joint instead of away from it. */
 .partOfWord {
-    transform-origin: 100% var(--unit-oy, 85%);
+    transform-origin: calc(100% - var(--unit-px, 0em)) var(--unit-oy, 85%);
 }
 
 .partOfWord + .partOfWord {
@@ -1372,7 +1383,7 @@ body {
 }
 
 .partOfWord + :is(.word, .wordGroup):not(.partOfWord) {
-    transform-origin: 0% var(--unit-oy, 85%);
+    transform-origin: var(--unit-px, 0%) var(--unit-oy, 85%);
 }
 
 /* One word's syllables, kept on one row (Units in App.tsx) */

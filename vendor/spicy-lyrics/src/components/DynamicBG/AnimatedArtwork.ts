@@ -1,11 +1,17 @@
 import "../../css/AnimatedArtwork.css";
+import type Kawarp from "@kawarp/core";
+import type { KawarpVideoOptions } from "@kawarp/core";
+import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
+import Logger from "../../utils/Logger.ts";
 import { getRemoteConfig } from "../../utils/remoteConfig.ts";
-import { $motionArtwork } from "../../utils/stores.ts";
+import { $motionArtwork, $motionArtworkBackground } from "../../utils/stores.ts";
 import Global from "../Global/Global.ts";
 import { SpotifyPlayer } from "../Global/SpotifyPlayer.ts";
 import { IsCardMode, PageContainer } from "../Pages/PageView.ts";
 import { GetArtworkPlacement } from "./CanvasImmersive.ts";
+import ApplyDynamicBackground, { KawarpMap, PAGE_BACKGROUND_KEY } from "./dynamicBackground.ts";
 import {
+  CancelMotionPrefetch,
   ForgetArtworkUrl,
   GetAlbumUpc,
   GetArtworkUrl,
@@ -15,6 +21,7 @@ import {
   MarkAvailable,
   MarkMissed,
   PlayingAlbumId,
+  PrefetchNextMotionArtwork,
   type ArtworkUrl,
 } from "./MotionArtworkSource.ts";
 
@@ -27,8 +34,7 @@ import {
 // Matches the transitions in AnimatedArtwork.css.
 const FADE_IN_MS = 500;
 const FADE_OUT_MS = 250;
-// The cover's own swap (NowBar.ts) is about 1.1 s plus its blur fade. The video waits for it.
-const COVER_SETTLE_POLL_MS = 100;
+const COVER_SETTLE_POLL_MS = 50;
 const COVER_SETTLE_MAX_MS = 3000;
 
 const VISIBLE_CLASS = "Visible";
@@ -77,12 +83,16 @@ function isNowBarShown(): boolean {
 function shouldPlay(): boolean {
   const doc = PageContainer?.ownerDocument;
   const placement = GetArtworkPlacement();
-  return !!doc && !doc.hidden && isNowBarShown() && (placement.cover || placement.pending);
+  return (
+    !!doc && !doc.hidden && SpotifyPlayer.IsPlaying && isNowBarShown() && (placement.cover || placement.pending)
+  );
 }
 
 function createVideo(): HTMLVideoElement {
   const video = document.createElement("video");
   video.className = "AnimatedArtwork";
+  // The CDN allows Spotify's origin; without it the page background can't read the frames.
+  video.crossOrigin = "anonymous";
   video.muted = true;
   video.loop = true;
   video.playsInline = true;
@@ -144,23 +154,30 @@ function syncPlayback() {
   }
 }
 
-// True once the static cover shows the playing track's art and isn't mid-swap.
-function coverSettled(container: HTMLElement): boolean {
-  if (container.querySelector(".MB_anim_enter, .MB_anim_fimg")) return false;
-  const cover = SpotifyPlayer.GetCover("xlarge");
-  return !cover || container.getAttribute("last-image") === cover;
-}
-
-async function waitForCover(container: HTMLElement, load: Load): Promise<void> {
+// The video fades in once the cover's slide (NowBar.ts) has stopped moving: fading over it shows
+// the figure twice. Its blur cleanup runs underneath, so a prefetched video needn't wait for that.
+async function waitForCoverSlide(container: HTMLElement, load: Load): Promise<void> {
   const start = performance.now();
-  while (!coverSettled(container) && performance.now() - start < COVER_SETTLE_MAX_MS) {
-    await new Promise((resolve) => setTimeout(resolve, COVER_SETTLE_POLL_MS));
-    if (load.cancelled) return;
+  while (performance.now() - start < COVER_SETTLE_MAX_MS && !load.cancelled) {
+    const cover = SpotifyPlayer.GetCover("xlarge");
+    if (cover && container.getAttribute("last-image") !== cover) {
+      await new Promise((resolve) => setTimeout(resolve, COVER_SETTLE_POLL_MS));
+      continue;
+    }
+    // The slide fills forwards, so a finished one is still listed.
+    const sliding = (container.querySelector(".ti_ToImage")?.getAnimations() ?? []).filter(
+      (a) => a.playState !== "finished",
+    );
+    if (!sliding.length) return;
+    await Promise.race([
+      Promise.allSettled(sliding.map((a) => a.finished)),
+      new Promise((resolve) => setTimeout(resolve, COVER_SETTLE_MAX_MS)),
+    ]);
   }
 }
 
 async function reveal(slot: Slot, container: HTMLElement) {
-  await waitForCover(container, slot.load);
+  await waitForCoverSlide(container, slot.load);
   if (slot.load.cancelled || pendingSlot !== slot || !slot.video.isConnected) return;
   const previous = shownSlot;
   pendingSlot = null;
@@ -269,6 +286,9 @@ async function startVideo(load: Load) {
 async function Refresh() {
   const container = getContainer();
   const albumId = IsMotionArtworkEnabled() && !IsCardMode && container ? PlayingAlbumId() : null;
+  // Both the cover and the stage need the NowBar; nowbar:open refreshes.
+  if (albumId && isNowBarShown()) PrefetchNextMotionArtwork();
+  else CancelMotionPrefetch();
   const placement = albumId ? GetArtworkPlacement() : null;
 
   // Nothing on the cover while the Canvas Stage holds it. While it's still deciding, a video
@@ -329,12 +349,23 @@ function observeDocument() {
   observedDocument?.addEventListener("visibilitychange", syncPlayback);
 }
 
+// A queue edit can change the next track without a song change.
+let offQueueUpdate: (() => void) | null = null;
+const onQueueUpdate = () => {
+  if (IsMotionArtworkEnabled() && !IsCardMode && getContainer() && isNowBarShown()) PrefetchNextMotionArtwork();
+};
+
 function onPageOpen() {
   observeDocument();
+  offQueueUpdate ??=
+    (Spicetify as any).Platform?.PlayerAPI?.getEvents?.()?.addListener?.("queue_update", onQueueUpdate) ?? null;
   void Refresh();
 }
 
 function onPageDestroy() {
+  offQueueUpdate?.();
+  offQueueUpdate = null;
+  CancelMotionPrefetch();
   dropEverything();
   observedDocument?.removeEventListener("visibilitychange", syncPlayback);
   observedDocument = null;
@@ -344,7 +375,11 @@ Global.Event.listen("page:open", onPageOpen);
 Global.Event.listen("page:destroy", onPageDestroy);
 Global.Event.listen("playback:songchange", () => void Refresh());
 Global.Event.listen("nowbar:open", () => void Refresh());
-Global.Event.listen("nowbar:close", syncPlayback);
+Global.Event.listen("nowbar:close", () => {
+  CancelMotionPrefetch();
+  syncPlayback();
+});
+Global.Event.listen("playback:playpause", syncPlayback);
 Global.Event.listen("canvas-stage:change", () => void Refresh());
 Global.Event.listen("motion-artwork:verdict", () => void Refresh());
 $motionArtwork.listen(() => void Refresh());
@@ -358,4 +393,80 @@ Global.Event.listen("fullscreen:open", onLayoutMove);
 Global.Event.listen("fullscreen:exit", onLayoutMove);
 Global.Event.listen("compact-mode:enable", onLayoutMove);
 Global.Event.listen("compact-mode:disable", onLayoutMove);
+
+// ─── Page background ─────────────────────────────────────────────────────────
+//
+// While the video is on the cover, the page's Kawarp background samples it instead of the still
+// cover. Its clock is untouched, so the flow still follows the music and drifts while paused.
+
+const backgroundLogger = new Logger("Motion Artwork Background");
+
+const BACKGROUND_VIDEO_OPTIONS = {
+  // Motion artwork is square.
+  sampleWidth: 96,
+  sampleHeight: 96,
+  // Same easing as the Canvas backgrounds, so cuts in the video ease in.
+  smoothing: 100,
+};
+
+let followedKawarp: Kawarp | null = null;
+let followOptions: KawarpVideoOptions | null = null;
+let followOptionsFor: HTMLVideoElement | null = null;
+// A video Kawarp couldn't read; not retried, as every load makes a new element.
+let failedVideo: HTMLVideoElement | null = null;
+
+// The last video frame stays in Kawarp until an image replaces it, and an apply skips a cover it
+// already holds, so that mark is cleared first.
+function stopFollowingBackground() {
+  const kawarp = followedKawarp;
+  followedKawarp = null;
+  if (!kawarp || KawarpMap.get(PAGE_BACKGROUND_KEY) !== kawarp) return;
+  kawarp.unloadVideo();
+  const box = PageContainer?.querySelector<HTMLElement>(".ContentBox");
+  if (!box) return;
+  box.querySelector(":scope > canvas.spicy-dynamic-bg:not(.transition_Out)")?.removeAttribute("data-cover-id");
+  void ApplyDynamicBackground(box, PAGE_BACKGROUND_KEY);
+}
+
+function backgroundOptionsFor(video: HTMLVideoElement): KawarpVideoOptions {
+  if (followOptions && followOptionsFor === video) return followOptions;
+  followOptionsFor = video;
+  followOptions = {
+    ...BACKGROUND_VIDEO_OPTIONS,
+    onError: (err) => {
+      backgroundLogger.warn("Motion artwork frame unreadable; keeping the cover", err);
+      failedVideo = video;
+      stopFollowingBackground();
+    },
+  };
+  return followOptions;
+}
+
+onAnimationFrame(() => {
+  const kawarp = KawarpMap.get(PAGE_BACKGROUND_KEY);
+  const slot = shownSlot;
+  // The previous album's video stays on the cover for a moment after a skip; the new cover
+  // goes into the background meanwhile, not back to the old video.
+  const video =
+    slot?.played &&
+    slot.video.classList.contains(VISIBLE_CLASS) &&
+    slot.load.albumId === PlayingAlbumId() &&
+    isNowBarShown()
+      ? slot.video
+      : null;
+  if (!kawarp || !video || video === failedVideo || !$motionArtworkBackground.get()) {
+    if (followedKawarp) stopFollowingBackground();
+    return;
+  }
+  // Re-asserted every frame: a cover load replaces the video, and loadVideo with the element
+  // Kawarp already follows only compares options.
+  try {
+    kawarp.loadVideo(video, backgroundOptionsFor(video));
+  } catch (err) {
+    backgroundLogger.warn("Kawarp can't follow the motion artwork", err);
+    failedVideo = video;
+    return;
+  }
+  followedKawarp = kawarp;
+});
 
