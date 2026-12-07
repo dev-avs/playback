@@ -28,6 +28,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.6.6-a",
+    date: "2026-12-06",
+    flavor: "tauri",
+    changes: {
+      fixes: [
+        "Fixed getting a Spicy Lyrics key ignoring the copied key when the clipboard was empty, held an image, or already had the same key",
+      ],
+    },
+  },
+  {
     version: "1.6.6",
     date: "2026-12-04",
     changes: {

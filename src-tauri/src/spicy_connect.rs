@@ -178,6 +178,52 @@ fn open(app: &AppHandle) -> tauri::Result<watch::Receiver<Option<bool>>> {
     Ok(outcome)
 }
 
+/// Tracks clipboard changes by Windows' clipboard sequence number so an empty
+/// or non-text clipboard at open time (and re-copying the same key) still fire.
+struct ClipboardWatch {
+    last_seq: u32,
+}
+
+impl ClipboardWatch {
+    fn new(seq: u32) -> Self {
+        Self { last_seq: seq }
+    }
+
+    fn poll(
+        &mut self,
+        seq: u32,
+        read_text: impl FnOnce() -> Option<String>,
+        has_text: impl FnOnce() -> bool,
+    ) -> Option<String> {
+        if seq == self.last_seq {
+            return None;
+        }
+        match read_text() {
+            Some(text) => {
+                self.last_seq = seq;
+                Some(text)
+            }
+            None => {
+                // If text is present, the clipboard was busy; keep last_seq so
+                // the next poll retries. Otherwise it holds non-text/nothing.
+                if !has_text() {
+                    self.last_seq = seq;
+                }
+                None
+            }
+        }
+    }
+}
+
+fn clipboard_seq() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+fn clipboard_has_text() -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok() }
+}
+
 /// Follows the page and the clipboard until a key is saved or the window
 /// closes.
 async fn watch_window(
@@ -186,15 +232,13 @@ async fn watch_window(
     toast: Toast,
     done: watch::Sender<Option<bool>>,
 ) {
-    // A failed read (the clipboard busy) is skipped, not taken as empty:
-    // otherwise whatever was already there would look newly copied.
     let read = || {
         app.clipboard()
             .read_text()
             .ok()
             .map(|t| t.trim().to_string())
     };
-    let mut last_text = read();
+    let mut clip = ClipboardWatch::new(clipboard_seq());
     let mut last_url = String::new();
     let mut was_signing_in = false;
     while done.borrow().is_none() {
@@ -220,12 +264,10 @@ async fn watch_window(
                 toast.show(&win, Some(step_for(&url)));
             }
         }
-        let Some(text) = read() else { continue };
-        if last_text.as_ref() == Some(&text) {
+        let Some(text) = clip.poll(clipboard_seq(), read, clipboard_has_text) else {
             continue;
-        }
-        // the first good read is what was there before
-        if last_text.replace(text.clone()).is_none() || !key::looks_like_key(&text) {
+        };
+        if !key::looks_like_key(&text) {
             continue;
         }
         toast.show(&win, Some("Checking your key"));
@@ -292,5 +334,58 @@ mod tests {
             step_for(&at(KEY_PAGE_URL)),
             "Create an application, then copy the key to your clipboard"
         );
+    }
+
+    #[test]
+    fn clipboard_watch_catches_first_copy_even_after_empty_or_same_key() {
+        let mut w = ClipboardWatch::new(10);
+        // unchanged sequence is ignored
+        assert_eq!(w.poll(10, || Some("sl_sk_12345678".into()), || true), None);
+        // first copy after empty/non-text clipboard is picked up immediately
+        assert_eq!(
+            w.poll(11, || Some("sl_sk_12345678".into()), || true),
+            Some("sl_sk_12345678".into())
+        );
+        // re-copying the exact same key advances sequence and is picked up again
+        assert_eq!(
+            w.poll(12, || Some("sl_sk_12345678".into()), || true),
+            Some("sl_sk_12345678".into())
+        );
+    }
+
+    #[test]
+    fn clipboard_watch_retries_when_busy_and_skips_non_text() {
+        let mut w = ClipboardWatch::new(10);
+        // busy while text is available: does not advance last_seq, retries next poll
+        assert_eq!(w.poll(11, || None, || true), None);
+        assert_eq!(
+            w.poll(11, || Some("sl_sk_12345678".into()), || true),
+            Some("sl_sk_12345678".into())
+        );
+        // non-text copy (e.g. image): advances last_seq so we don't spin on read_text
+        let mut reads = 0;
+        assert_eq!(
+            w.poll(
+                12,
+                || {
+                    reads += 1;
+                    None
+                },
+                || false
+            ),
+            None
+        );
+        assert_eq!(
+            w.poll(
+                12,
+                || {
+                    reads += 1;
+                    None
+                },
+                || false
+            ),
+            None
+        );
+        assert_eq!(reads, 1);
     }
 }
