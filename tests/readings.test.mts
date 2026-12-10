@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { applyPinyin, applyReadings, readingTexts, romanizeLines, withRomaLines } from "../src/lyrics/romanize.ts";
 import type { LyricLine } from "../src/lyrics/lyrics.ts";
+import { applyWrittenRomaji } from "../src/lyrics/romajiWritten.ts";
 
 const require = createRequire(import.meta.url);
 const kuromoji = require("kuromoji");
@@ -93,4 +94,39 @@ test("Latin-only word-timed lines are not re-segmented or given a roma line", ()
   const out = withRomaLines(lines, romaji(lines));
   assert.equal(out[0].roma, undefined);
   assert.equal(out[1].roma?.text, "ichi ni san shi gofun");
+});
+
+// Romaji as written: Spicy Lyrics' spelling (src/lyrics/romajiWritten.ts)
+const written = (lines: LyricLine[]) => romanizeLines(applyWrittenRomaji(lines, tokensFor(lines)));
+
+test("Romaji as written: long vowels as written, particles as said, a capital first", () => {
+  const lines: LyricLine[] = [
+    { t: 1, text: "東京へ行こう" },
+    { t: 2, text: "コーヒーを飲んでいた" },
+    { t: 3, text: "君の名前を呼んでいた" },
+    { t: 4, text: "痛いから" },
+  ];
+  assert.deepEqual(written(lines).map((l) => l.text), [
+    "Toukyou e ikou",
+    "Koohii wo nonde ita",
+    "Kimi no namae wo yonde ita",
+    "Itai kara",
+  ]);
+});
+
+test("Romaji as written keeps each syllable's timing and spaces by word", () => {
+  const w = (text: string, t: number) => ({ text, t, end: t + 0.2 });
+  const line: LyricLine = { t: 0, text: "女の子 馬車", words: [w("女", 0), w("の", 1), w("子", 2), w("馬", 3), w("車", 4)] };
+  const out = written([line])[0];
+  assert.deepEqual(out.words!.map((x) => [x.text, x.t]), [["Onna", 0], ["no", 1], ["ko", 2], ["ba", 3], ["sha", 4]]);
+  assert.equal(out.text, "Onnanoko basha");
+});
+
+test("Romaji as written leaves a line the tokens do not cover", () => {
+  const line: LyricLine = { t: 0, text: "夢に見た" };
+  assert.equal(applyWrittenRomaji([line], [[{ s: "夢", r: "ユメ" }]])[0], line);
+});
+
+test("Romaji as written reads kanji by the kana in brackets after them, as one word", () => {
+  assert.equal(written([{ t: 0, text: "傾(かぶ)けば" }])[0].text, "Kabukeba");
 });

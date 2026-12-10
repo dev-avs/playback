@@ -48,6 +48,9 @@ import {
   splitForWave,
 } from "./lineState";
 import { useNowPlaying, appLabel } from "./hooks/useNowPlaying";
+import { useCoverColors } from "./hooks/useCoverColors";
+import { Snow } from "./fun/Snow";
+import { applyWrittenRomaji } from "./lyrics/romajiWritten";
 import {
   DEFAULTS,
   KEYS,
@@ -605,7 +608,9 @@ export default function App() {
   const [fsSwap, setFsSwap] = usePersisted(KEYS.fsSwap, DEFAULTS.fsSwap);
   const [fsHideCover, setFsHideCover] = usePersisted(KEYS.fsHideCover, DEFAULTS.fsHideCover);
   const [fsShowLyrics] = usePersisted(KEYS.fsShowLyrics, DEFAULTS.fsShowLyrics);
-  const [fsAnimatedBg] = usePersisted(KEYS.fsAnimatedBg, DEFAULTS.fsAnimatedBg);
+  const [fsBackground] = usePersisted(KEYS.fsBackground, DEFAULTS.fsBackground);
+  const [fsBgBlur] = usePersisted(KEYS.fsBgBlur, DEFAULTS.fsBgBlur);
+  const [fsFadePast] = usePersisted(KEYS.fsFadePast, DEFAULTS.fsFadePast);
   const [fsLyricScale] = usePersisted(KEYS.fsLyricScale, DEFAULTS.fsLyricScale);
   const [fsPinControls] = usePersisted(KEYS.fsPinControls, DEFAULTS.fsPinControls);
   const [fsOnTop] = usePersisted(KEYS.fsOnTop, DEFAULTS.fsOnTop);
@@ -653,6 +658,11 @@ export default function App() {
   const [rainbowSpeed] = usePersisted(KEYS.rainbowSpeed, DEFAULTS.rainbowSpeed);
   const [spinSpeed] = usePersisted(KEYS.spinSpeed, DEFAULTS.spinSpeed);
   const [partyBackground] = usePersisted(KEYS.partyBackground, DEFAULTS.partyBackground);
+  const [snow] = usePersisted(KEYS.snow, DEFAULTS.snow);
+  const [snowAmount] = usePersisted(KEYS.snowAmount, DEFAULTS.snowAmount);
+  const [snowFrost] = usePersisted(KEYS.snowFrost, DEFAULTS.snowFrost);
+  const [frostedLyrics] = usePersisted(KEYS.frostedLyrics, DEFAULTS.frostedLyrics);
+  const [romajiWritten] = usePersisted(KEYS.romajiWritten, DEFAULTS.romajiWritten);
   const [floatingCover] = usePersisted(KEYS.floatingCover, DEFAULTS.floatingCover);
   // read inside the wheel handler, which is bound once per panel
   const scrollSpeedRef = useRef(scrollSpeed);
@@ -785,6 +795,7 @@ export default function App() {
   const hasVolume = np.volume !== null;
   const duration = np.duration > 0 ? np.duration : 0;
   const art = np.art ?? ART_FALLBACK;
+  const coverColors = useCoverColors(np.art, fullscreen && fsBackground === "colors");
 
   const currentIdxRef = useRef(0);
   const scrubRef = useRef<HTMLInputElement>(null);
@@ -1207,7 +1218,7 @@ export default function App() {
         lang === "zh"
           ? applyPinyin(sourceLyrics)
           : lang === "ja" && readings?.lines === sourceLyrics
-            ? applyReadings(sourceLyrics, readings.tokens)
+            ? (romajiWritten ? applyWrittenRomaji : applyReadings)(sourceLyrics, readings.tokens)
             : sourceLyrics;
       const inline = romanizeLines(read);
       const sourceHasWordSync = sourceLyrics.some((l) => l.words?.length);
@@ -1245,6 +1256,7 @@ export default function App() {
     sourceLyrics,
     romaLines,
     readings,
+    romajiWritten,
     np.trackKey,
     lyricsFor.synced,
     lineSweep,
@@ -2007,7 +2019,8 @@ export default function App() {
           fsDominant && showLyrics && "fs-dominant",
           // pinned controls behave as if the mouse never rests
           fullscreen && (fsActive || fsPinControls) && "fs-active",
-          fullscreen && fsAnimatedBg && "fs-animated",
+          fullscreen && fsFadePast && "fs-fade-past",
+          frostedLyrics && "frosted-lyrics",
           hovered && "hovered",
           showLyrics && "lyrics-open",
           artMode && "art-mode",
@@ -2037,7 +2050,21 @@ export default function App() {
           window.player?.toggleSettings?.();
         }}
       >
-        {fullscreen && fsAnimatedBg && np.art ? (
+        {fullscreen && fsBackground === "none" ? (
+          <div className="widget-bg fs-plain-bg" />
+        ) : fullscreen && fsBackground === "colors" && coverColors ? (
+          <div
+            className="widget-bg fs-colors-bg"
+            style={
+              {
+                "--c0": coverColors[0],
+                "--c1": coverColors[1],
+                "--c2": coverColors[2],
+                "--c3": coverColors[3],
+              } as React.CSSProperties
+            }
+          />
+        ) : fullscreen && fsBackground === "animated" && np.art ? (
           // the cover three times over, blurred and turning at different
           // speeds, so the colour drifts rather than sitting still
           <div className="widget-bg fs-anim-bg">
@@ -2046,10 +2073,17 @@ export default function App() {
             ))}
           </div>
         ) : np.art ? (
-          <div className="widget-bg" style={{ backgroundImage: `url(${art})` }} />
+          <div
+            className="widget-bg"
+            style={{
+              backgroundImage: `url(${art})`,
+              ...(fullscreen ? ({ "--fs-bg-blur": `${fsBgBlur}px` } as React.CSSProperties) : {}),
+            }}
+          />
         ) : (
           <div className="widget-bg widget-bg-mono" />
         )}
+        {snow && <Snow amount={snowAmount} frost={snowFrost} playing={playing} />}
         {showNextPopup && nearEnd && nextUp && (
           <button
             key={np.trackKey}

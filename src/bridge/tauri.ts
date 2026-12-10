@@ -144,4 +144,9 @@ if ("__TAURI_INTERNALS__" in window && !window.player) {
   // WebView2 shows its browser menu (Back, Refresh, Print) wherever the page
   // doesn't take right-click itself; Electron has none
   document.addEventListener("contextmenu", (e) => e.preventDefault());
+  // ...and its find bar on Ctrl+F (and Ctrl+G, F3 for the next match). Settings
+  // still takes Ctrl+F for its search box: preventDefault stops only the browser.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "F3" || (e.ctrlKey && (e.code === "KeyF" || e.code === "KeyG"))) e.preventDefault();
+  });
 }

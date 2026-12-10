@@ -1075,3 +1075,10 @@
     color: #fff;
     background: rgba(255, 90, 70, 0.55);
 }
+
+/* Frosted lyrics: the current line's glow turns icy, as .frosted-lyrics in App.css */
+.st-preview.frosted .st-pv-line.current {
+    text-shadow:
+        0 0 0.09em rgba(240, 247, 255, calc(var(--pv-glow, 0.35) * 0.42)),
+        0 0 0.225em rgba(110, 175, 255, calc(var(--pv-glow, 0.35) * 0.4));
+}

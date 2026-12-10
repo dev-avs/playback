@@ -28,6 +28,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.6.7",
+    date: "2026-12-09",
+    changes: {
+      new: [
+        "Added Snow in Settings → Fun: snow behind the widget and fullscreen, with Snow amount and Frost around the edges",
+        "Added Frosted lyrics in Settings → Fun: the glow on the words being sung turns icy",
+        "Added Romaji as written in Settings → Languages: Spicy Lyrics' Japanese romaji (wo, itai kara, doki-doki, a capital first)",
+        "Added Background in Settings → Fullscreen: Animated, Cover, Cover colours or None, with Background blur",
+        "Added Fade away previous lines in Settings → Fullscreen",
+      ],
+      fixes: ["Fixed Ctrl+F opening a find bar in the Tauri build"],
+    },
+  },
+  {
     version: "1.6.6-a",
     date: "2026-12-06",
     flavor: "tauri",

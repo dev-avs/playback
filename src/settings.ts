@@ -61,8 +61,18 @@ try {
   /* nothing to carry over */
 }
 
+// Animated background (a switch up to 1.6.6) became Background: off was the still cover.
+try {
+  if (localStorage.getItem("set.fsBackground") == null && localStorage.getItem("set.fsAnimatedBg") === "false")
+    localStorage.setItem("set.fsBackground", JSON.stringify("cover"));
+} catch {
+  /* nothing to carry over */
+}
+
 export const DEFAULTS = {
   romanizeDefault: "off" as RomaMode,
+  /** Japanese romaji spelled as romanized lyrics usually are (src/lyrics/romajiWritten.ts) */
+  romajiWritten: false,
   lyricSize: 17,
   /** px per second a too-long title or artist slides at (PanText) */
   panSpeed: 8,
@@ -74,8 +84,12 @@ export const DEFAULTS = {
   fsHideCover: false,
   /** fullscreen opens with the lyrics showing */
   fsShowLyrics: true,
-  /** fullscreen: the cover, blurred, drifting slowly behind everything */
-  fsAnimatedBg: true,
+  /** fullscreen background; see FsBackground */
+  fsBackground: "animated" as FsBackground,
+  /** fullscreen: blur of the still Cover background, px */
+  fsBgBlur: 90,
+  /** fullscreen: lines already sung fade away */
+  fsFadePast: false,
   /** fullscreen lyric size, % of the screen-height default */
   fsLyricScale: 100,
   /** fullscreen: the controls stay instead of fading at rest */
@@ -206,6 +220,14 @@ export const DEFAULTS = {
   spinSpeed: 6,
   /** the cover glow cycles through colours */
   partyBackground: false,
+  /** snow falling behind the widget and fullscreen (src/fun/Snow.tsx) */
+  snow: false,
+  /** how heavily it snows, percent */
+  snowAmount: 100,
+  /** frost around the edges while it snows */
+  snowFrost: true,
+  /** the glow on the words being sung turns icy */
+  frostedLyrics: false,
   /** the small cover gently bobs */
   floatingCover: false,
   /**
@@ -220,6 +242,12 @@ export const DEFAULTS = {
   /** per-song provider, keyed by songKey(); beats lyricProvider */
   songProviders: {} as Record<string, Provider>,
 };
+
+/**
+ * Fullscreen background: the cover drifting (Animated), still and blurred
+ * (Cover), a gradient of its colours (Cover colours), or plain (None).
+ */
+export type FsBackground = "animated" | "cover" | "colors" | "none";
 
 export type Provider = "auto" | "spicy" | "lrcmux" | "netease" | "lrclib";
 
@@ -328,6 +356,7 @@ export function songKey(artist: string, title: string) {
 
 export const KEYS = {
   romanizeDefault: "set.romanizeDefault",
+  romajiWritten: "set.romajiWritten",
   lyricSize: "set.lyricSize",
   panSpeed: "set.panSpeed",
   animationStyle: "set.animationStyle",
@@ -335,7 +364,9 @@ export const KEYS = {
   fsSwap: "set.fsSwap",
   fsHideCover: "set.fsHideCover",
   fsShowLyrics: "set.fsShowLyrics",
-  fsAnimatedBg: "set.fsAnimatedBg",
+  fsBackground: "set.fsBackground",
+  fsBgBlur: "set.fsBgBlur",
+  fsFadePast: "set.fsFadePast",
   fsLyricScale: "set.fsLyricScale",
   fsPinControls: "set.fsPinControls",
   fsOnTop: "set.fsOnTop",
@@ -406,6 +437,10 @@ export const KEYS = {
   rainbowSpeed: "set.rainbowSpeed",
   spinSpeed: "set.spinSpeed",
   partyBackground: "set.partyBackground",
+  snow: "set.snow",
+  snowAmount: "set.snowAmount",
+  snowFrost: "set.snowFrost",
+  frostedLyrics: "set.frostedLyrics",
   floatingCover: "set.floatingCover",
   // not "set.bgOpacity": that one meant the default look at 100
   bgAlpha: "set.bgAlpha",

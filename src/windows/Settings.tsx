@@ -394,6 +394,7 @@ function Preview(props: {
           "st-preview",
           s.highlight === "rainbow" && "rainbow",
           s.partyBackground && "party",
+          s.frostedLyrics && "frosted",
           s.tintBar && "tint-bar",
         ]
           .filter(Boolean)
@@ -889,6 +890,12 @@ export default function Settings() {
         />
       ),
     },
+    toggle(
+      "languages",
+      "romajiWritten",
+      "Romaji as written",
+      "Japanese romaji spelled the way romanized lyrics usually are: long vowels as written (kyou, toukyou, koohii), particles as said (wa, e, wo), endings kept on their word (yonde ita), and a capital at the start of the line. The same spelling as Spicy Lyrics. Off: Playback's own.",
+    ),
     cjkChips("fontJa", "ja"),
     cjkChips("fontKo", "ko"),
     cjkChips("fontZh", "zh"),
@@ -1008,7 +1015,21 @@ export default function Settings() {
     toggle("fullscreen", "fsShowLyrics", "Show lyrics", "Open fullscreen with the lyrics showing. The button at the top still hides them."),
     toggle("fullscreen", "fsHideCover", "Hide cover", "Leave out the big cover; the title and controls sit at the bottom."),
     toggle("fullscreen", "fsSwap", "Cover on the right", "Put the cover and controls on the right and the lyrics on the left."),
-    toggle("fullscreen", "fsAnimatedBg", "Animated background", "The cover, blurred, drifting slowly behind everything. Off: a still blur."),
+    chips(
+      "fullscreen",
+      "fsBackground",
+      "Background",
+      "Animated: the cover, blurred, drifting slowly behind everything. Cover: a still blur. Cover colours: a gradient of the cover's colours. None: plain dark.",
+      [
+        { value: "animated", label: "Animated" },
+        { value: "cover", label: "Cover" },
+        { value: "colors", label: "Cover colours" },
+        { value: "none", label: "None" },
+      ],
+      { preview: false },
+    ),
+    slider("fullscreen", "fsBgBlur", "Background blur", "Softens the Cover background.", { min: 0, max: 150, step: 5, fmt: (v) => `${v}px` }),
+    toggle("fullscreen", "fsFadePast", "Fade away previous lines", "Lines already sung fade away, so only what's being sung and what comes next show."),
     toggle("fullscreen", "fsPinControls", "Keep controls showing", "The controls stay instead of fading when the mouse rests."),
     toggle("fullscreen", "fsOnTop", "Always on top", "Keep fullscreen above every other window. The small widget follows Behavior → Always on top."),
     slider("fullscreen", "fsLyricScale", "Lyrics size", "How big the lyrics are, scaled with the screen so only a few lines show.", { min: 60, max: 160, step: 5, fmt: pct }),
@@ -1088,6 +1109,10 @@ export default function Settings() {
     slider("fun", "spinSpeed", "Spin speed", "Seconds per turn of the spinning cover.", { min: 1, max: 20, step: 1, fmt: (v) => `${v}s` }),
     toggle("fun", "floatingCover", "Floating cover", "The small cover gently bobs up and down.", { preview: true }),
     toggle("fun", "partyBackground", "Party background", "The cover's glow behind the widget cycles through every colour.", { preview: true }),
+    toggle("fun", "snow", "Snow", "Snow falls behind the widget and fullscreen, and slows to a drift while paused."),
+    slider("fun", "snowAmount", "Snow amount", "How heavily it snows.", { min: 25, max: 200, step: 25, fmt: pct }),
+    toggle("fun", "snowFrost", "Frost", "Frost around the edges while it snows."),
+    toggle("fun", "frostedLyrics", "Frosted lyrics", "The glow on the words being sung turns icy. Off, it stays white.", { preview: true }),
     toggle("fun", "allCaps", "ALL CAPS", "Lyrics in capital letters, in the panel and in album mode.", { preview: true }),
 
     // Behavior
