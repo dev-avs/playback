@@ -1,7 +1,8 @@
 // Snow and frost (Settings → Fun → Snow), after Spicy Lyrics' winter snow
 // (vendor/spicy-lyrics/src/components/DynamicBG/Seasonal/WinterSnow.ts): the
 // same flakes, sprite, sway, wind and frost edges, drawn on a 2D canvas behind
-// the widget's content, above its background, in the widget and fullscreen.
+// the widget's content, above its background, in the widget and fullscreen;
+// in album mode, over the cover and under its controls.
 import { useEffect, useRef } from "react";
 
 type Flake = {
@@ -17,9 +18,11 @@ type Flake = {
   fade: number;
 };
 
-const FLAKES_PER_FULL_HD = 240;
-const MIN_FLAKES = 40;
-const MAX_FLAKES = 400;
+// At 100%, for a 1920 × 1080 area; the count follows the area, so fullscreen
+// has far more than the widget, which never goes below the minimum.
+const FLAKES_PER_FULL_HD = 170;
+const MIN_FLAKES = 10;
+const MAX_FLAKES = 3000;
 const MAX_FRAME_DELTA_S = 0.1;
 const FLAKE_FADE_S = 0.8;
 const FROST_REACH = 0.1;
@@ -164,7 +167,7 @@ function makeSprite(): HTMLCanvasElement {
 }
 
 /**
- * `amount`: percent, 25–200; 100 is Spicy's default density. `frost`: the
+ * `amount`: percent, 25–200; 100 is the default density. `frost`: the
  * frosted edges. `playing`: the snow slows almost to a stop while paused.
  */
 export function Snow({ amount, frost, playing }: { amount: number; frost: boolean; playing: boolean }) {
@@ -207,10 +210,10 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
 
     const populate = () => {
       if (width === 0 || height === 0) return;
-      // 100% is a quarter of the base density; each further 100% is ten times as much snow.
-      const k = 0.25 * 10 ** ((live.current.amount - 100) / 100);
-      const target = Math.round(((width * height) / (1920 * 1080)) * FLAKES_PER_FULL_HD * k);
-      const count = Math.round(Math.max(MIN_FLAKES * k, Math.min(MAX_FLAKES * k, target)));
+      // each further 100% is ten times as much snow
+      const k = 10 ** ((live.current.amount - 100) / 100);
+      const target = ((width * height) / (1920 * 1080)) * FLAKES_PER_FULL_HD;
+      const count = Math.round(Math.min(MAX_FLAKES, Math.max(MIN_FLAKES, target) * k));
       const fade = flakes.length === 0 ? 1 : 0;
       flakeCount = count;
       while (flakes.length < count) flakes.push(makeFlake(true, fade));
@@ -221,6 +224,19 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
       if (live.current.frost) drawFrost(frostCanvas, width, height);
     };
 
+    const draw = () => {
+      ctx.clearRect(0, 0, width, height);
+      for (const f of flakes) {
+        const alpha = f.opacity * f.fade;
+        if (alpha === 0) continue;
+        const x = f.x + Math.sin(f.swayPhase) * f.swayAmount;
+        const size = f.radius * 2;
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(sprite, x - f.radius, f.y - f.radius, size, size);
+      }
+      ctx.globalAlpha = 1;
+    };
+
     let frostTimer: ReturnType<typeof setTimeout> | undefined;
     const resize = (w: number, h: number) => {
       if (w === 0 || h === 0) return;
@@ -228,6 +244,7 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
       const sx = width ? w / width : 1;
       const sy = height ? h / height : 1;
       const first = width === 0;
+      const shrunk = w * h < (width * height) / 2;
       width = w;
       height = h;
       canvas.width = Math.round(w * dpr);
@@ -238,6 +255,11 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
         f.y *= sy;
       }
       populate();
+      // out of fullscreen: its flakes would crowd the widget while they fade
+      if (shrunk) flakes.length = Math.min(flakes.length, flakeCount);
+      // Sizing a canvas clears it, and this runs after the frame's drawing:
+      // without a redraw the snow is gone for as long as the widget resizes.
+      draw();
       clearTimeout(frostTimer);
       if (first) redrawFrost();
       else frostTimer = setTimeout(redrawFrost, 200);
@@ -261,7 +283,6 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
       speed = approach(speed, playing ? 1 : 0.15, 3, dt);
       wind = approach(wind, playing ? Math.sin(now * 0.00009) * 15 : 0, 1, dt);
 
-      ctx.clearRect(0, 0, width, height);
       const fadeStep = dt / FLAKE_FADE_S;
       for (let i = 0; i < flakes.length; i++) {
         const f = flakes[i];
@@ -272,20 +293,13 @@ export function Snow({ amount, frost, playing }: { amount: number; frost: boolea
         const margin = f.radius + f.swayAmount;
         if (f.x < -margin) f.x += width + margin * 2;
         else if (f.x > width + margin) f.x -= width + margin * 2;
-        const x = f.x + Math.sin(f.swayPhase) * f.swayAmount;
         if (f.y - f.radius > height) {
           Object.assign(f, makeFlake(false, f.fade));
           f.y = -f.radius;
-          continue;
         }
-        const alpha = f.opacity * f.fade;
-        if (alpha === 0) continue;
-        const size = f.radius * 2;
-        ctx.globalAlpha = alpha;
-        ctx.drawImage(sprite, x - f.radius, f.y - f.radius, size, size);
       }
-      ctx.globalAlpha = 1;
       while (flakes.length > flakeCount && flakes[flakes.length - 1].fade === 0) flakes.pop();
+      draw();
     };
     raf = requestAnimationFrame(frame);
     // fade in once the first frame is drawn

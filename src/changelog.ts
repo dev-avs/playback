@@ -28,6 +28,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.6.8",
+    date: "2026-12-11",
+    changes: {
+      appearance: [
+        "Added Snow, Frost and Frosted lyrics to album mode",
+        "Changed Snow to follow the size: fullscreen gets far more flakes than the widget",
+      ],
+      fixes: ["Fixed snow vanishing for a moment when hovering the widget"],
+    },
+  },
+  {
     version: "1.6.7",
     date: "2026-12-09",
     changes: {

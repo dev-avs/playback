@@ -1261,7 +1261,8 @@ body {
     width: 100%;
     height: 100%;
     border-radius: var(--widget-radius, 13px);
-    z-index: 0;
+    /* no stacking context: the snow goes between the cover and its controls */
+    z-index: auto;
 }
 
 .widget.art-mode .top {
@@ -3235,6 +3236,14 @@ svg {
         0 0 0.4em rgba(110, 175, 255, calc(0.35 * var(--glow-k, 1)));
 }
 
+/* album mode's line is shown whole: steady too, over its usual dark edge */
+.widget.frosted-lyrics .art-lyric-overlay {
+    text-shadow:
+        0 0 3px rgba(240, 247, 255, 0.35),
+        0 0 9px rgba(110, 175, 255, 0.8),
+        0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
 /* ── Snow (Settings → Fun, src/fun/Snow.tsx) ──
    Above the background, below the content (z-index 1). */
 .snow {
@@ -3257,4 +3266,14 @@ svg {
     inset: 0;
     width: 100%;
     height: 100%;
+}
+
+/* album mode: over the cover, under the line and controls on it (z-index 3 up) */
+.widget.art-mode .snow {
+    z-index: 2;
+}
+
+/* fades on its own while the cover morphs in or out of album mode */
+.pb-morph .widget.art-mode .snow {
+    view-transition-name: pb-snow;
 }
