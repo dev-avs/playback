@@ -28,6 +28,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.6.9",
+    date: "2026-12-11",
+    changes: {
+      new: [
+        "Spotify DJ now has its own screen while speaking. Your usual view returns when the music starts. With the Spotify bridge enabled, restart Spotify once after updating.",
+      ],
+    },
+  },
+  {
     version: "1.6.8",
     date: "2026-12-11",
     changes: {

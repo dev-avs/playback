@@ -101,6 +101,15 @@ export interface SetupState {
   };
 }
 
+export interface BridgedProgress {
+  pos: number;
+  at: number;
+  playing: boolean;
+  name: string | null;
+  /** True only during DJ narration. Older extensions omit it. */
+  dj?: boolean;
+}
+
 export interface PlayerBridge {
   onEvent(cb: (msg: SmtcEvent) => void): () => void;
   /** the Spicetify extension delivered a Spotify token — see tokenBridge.cjs */
@@ -176,9 +185,7 @@ export interface PlayerBridge {
   /** The Spicetify extension reported a new track; Spotify's cover is now known. */
   onBridgedTrack?(cb: () => void): () => void;
   /** Spotify's own position (ms) as of `at` (epoch ms), from the extension. */
-  onBridgedProgress?(
-    cb: (p: { pos: number; at: number; playing: boolean; name: string | null }) => void,
-  ): () => void;
+  onBridgedProgress?(cb: (p: BridgedProgress) => void): () => void;
 
   spotifyStatus(): Promise<{
     configured: boolean;

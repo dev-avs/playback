@@ -527,8 +527,25 @@ function Units({
   return <>{out}</>;
 }
 
+function DjScreen({ playing, expanded }: { playing: boolean; expanded: boolean }) {
+  return (
+    <div className={`dj-screen${expanded ? " expanded" : ""}`} role="status">
+      <div className="dj-orb" aria-hidden="true"><i /><i /><i /></div>
+      <div className="dj-caption">
+        <strong>Spotify DJ</strong>
+        <span>{playing ? "Speaking" : "Paused"}</span>
+      </div>
+      <div className="dj-wave" aria-hidden="true">
+        {[3, 5, 9, 6, 16, 25, 11, 18, 8, 14, 29, 36, 22, 13, 8, 17, 26, 13, 19, 10, 6, 8, 4].map((h, i) => (
+          <i key={i} style={{ height: h, animationDelay: `-${i * 173}ms` }} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
-  const { np, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat } =
+  const { np, dj, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat } =
     useNowPlaying();
 
   const [elapsed, setElapsed] = useState(0);
@@ -777,11 +794,11 @@ export default function App() {
   const hoveredRef = useRef(false);
 
   // capture only while the visualiser is actually on screen
-  const { barRefs, live: barsLive } = useAudioBars(artMode && np.playing && showVisualizer);
+  const { barRefs, live: barsLive } = useAudioBars(!dj && artMode && np.playing && showVisualizer);
 
   // Hide when nothing is playing, after a moment: a track change empties the
   // title for an instant, and the app starts before the first SMTC state.
-  const idleHidden = hideWhenIdle && !np.title;
+  const idleHidden = hideWhenIdle && !np.title && !dj;
   useEffect(() => {
     if (!idleHidden) {
       window.player?.setWidgetHidden?.(false);
@@ -1714,7 +1731,7 @@ export default function App() {
       // short); the morph sizes it once it is over
       if (morphingRef.current) return;
       window.player?.resizeTo(h + STAGE_PAD * 2, hoveredRef.current);
-      if (el.classList.contains("art-mode") || el.classList.contains("fullscreen")) return;
+      if (el.matches(".art-mode, .fullscreen, .dj")) return;
       const panel = el.classList.contains("lyrics-open") ? el.querySelector<HTMLElement>(":scope > .lyrics-panel") : null;
       lastNormalRef.current = {
         h,
@@ -1944,12 +1961,12 @@ export default function App() {
 
   const playing = np.playing;
   const platform = appLabel(np.appId);
-  const hasTrack = !!np.title;
+  const hasTrack = !!np.title || dj;
   // Nothing to show and nothing to do about it, so the panel stays shut and Aa
   // is greyed. lyricsOpen itself is left alone: the next song with lyrics opens
   // the way the user left it.
   const noLyrics = lyricsStatus === "none" && !(spotifyAuth && !spotifyAuth.signedIn);
-  const showLyrics = lyricsOpen && !noLyrics;
+  const showLyrics = !dj && lyricsOpen && !noLyrics;
 
   if (!hasTrack) {
     // Nothing playing: Playback's own card, the logo's middle line sweeping
@@ -2013,7 +2030,7 @@ export default function App() {
           "widget",
           fullscreen && "fullscreen",
           fullscreen && fsSwap && "fs-swap",
-          fullscreen && fsHideCover && "fs-no-cover",
+          fullscreen && !dj && fsHideCover && "fs-no-cover",
           // Without lyrics every layout shows as split does; the choice is
           // kept, so lyrics coming back return to it.
           fsDominant && showLyrics && "fs-dominant",
@@ -2023,7 +2040,8 @@ export default function App() {
           frostedLyrics && "frosted-lyrics",
           hovered && "hovered",
           showLyrics && "lyrics-open",
-          artMode && "art-mode",
+          dj && "dj",
+          !dj && artMode && "art-mode",
           dragging && "dragging",
           spinCover && "spin-cover",
           playing && "is-playing",
@@ -2032,7 +2050,7 @@ export default function App() {
           !showArtist && "no-artist",
           !showTimes && "no-times",
           !showProgress && "no-progress",
-          !showShuffleRepeat && "no-shufrep",
+          (dj || !showShuffleRepeat) && "no-shufrep",
           !showVolume && "no-volume",
           pinControls && "controls-pinned",
           tintBar && "tint-bar",
@@ -2050,7 +2068,9 @@ export default function App() {
           window.player?.toggleSettings?.();
         }}
       >
-        {fullscreen && fsBackground === "none" ? (
+        {dj ? (
+          <div className="dj-bg" />
+        ) : fullscreen && fsBackground === "none" ? (
           <div className="widget-bg fs-plain-bg" />
         ) : fullscreen && fsBackground === "colors" && coverColors ? (
           <div
@@ -2100,7 +2120,9 @@ export default function App() {
             </span>
           </button>
         )}
-        <div className="top">
+        {dj ? (
+          <DjScreen playing={playing} expanded={artMode || lyricsOpen || fullscreen} />
+        ) : <div className="top">
           <div
             className="art-wrap"
             onClick={() => {
@@ -2343,10 +2365,10 @@ export default function App() {
               {nextUp.image && <img className="next-up-art" src={nextUp.image} alt="" draggable={false} />}
             </button>
           )}
-        </div>
+        </div>}
 
         {/* lyrics panel */}
-        {!artMode && (
+        {panelMounted && (
           <div
             className="lyrics-panel"
             ref={lyricsPanelRef}
@@ -2529,9 +2551,9 @@ export default function App() {
           </button>
         )}
 
-        {!artMode && (
+        {(!artMode || dj) && (
           <>
-            <div className="scrubber">
+            {!dj && <div className="scrubber">
               <input
                 type="range"
                 className="scrub"
@@ -2550,9 +2572,9 @@ export default function App() {
                   } as React.CSSProperties
                 }
               />
-            </div>
+            </div>}
 
-            <div className="times">
+            {!dj && <div className="times">
               <span className="time-el" ref={timeElRef}>
                 {fmt(elapsed)}
               </span>
@@ -2578,7 +2600,7 @@ export default function App() {
               >
                 {showTotal ? fmt(duration) : fmt(duration - elapsed, true)}
               </span>
-            </div>
+            </div>}
 
             <div className="controls">
               <div

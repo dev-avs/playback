@@ -86,6 +86,9 @@ const normTitle = (s: string | null | undefined) =>
 
 export function useNowPlaying() {
   const [np, setNp] = useState<NowPlaying>(EMPTY);
+  // null outside a DJ break, false when the narration is paused.
+  const [djPlaying, setDjPlaying] = useState<boolean | null>(null);
+  const dj = djPlaying !== null;
   const [connected, setConnected] = useState(false);
 
   // Predicted clock: advances with wall time; SMTC updates fold in gently
@@ -189,6 +192,8 @@ export function useNowPlaying() {
     // (and dropped fullscreen's layout for that moment), so the old track stays
     // until the next one arrives, unless the title stays empty.
     let clearTimer: ReturnType<typeof setTimeout> | undefined;
+    let djTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastProgressAt = 0;
 
     const off = bridge.onEvent((msg: SmtcEvent) => {
       if (msg.type === "error") {
@@ -198,6 +203,9 @@ export function useNowPlaying() {
 
       const s = msg as SmtcState;
       setConnected(true);
+      // Spotify can leave the Windows title blank throughout a spoken break.
+      appIdRef.current = s.session === null ? "" : s.appId ?? "";
+      if (!/spotify/i.test(appIdRef.current)) setDjPlaying(null);
 
       if (s.session === null) {
         clearTimeout(clearTimer);
@@ -235,7 +243,6 @@ export function useNowPlaying() {
       }
       prevTrackRef.current = trackKey;
       titleRef.current = s.title ?? "";
-      appIdRef.current = s.appId ?? "";
 
       // A poll can be in flight when the user drags the slider; ignore
       // reported volume briefly after a local change so it does not snap back.
@@ -274,6 +281,16 @@ export function useNowPlaying() {
     // cannot pull the new song's clock.
     const offProgress = bridge.onBridgedProgress?.((p) => {
       if (!/spotify/i.test(appIdRef.current)) return;
+      if (p.at < lastProgressAt || Math.abs(Date.now() - p.at) > BRIDGE_FRESH_MS) return;
+      lastProgressAt = p.at;
+      clearTimeout(djTimer);
+      if (p.dj) {
+        setDjPlaying(p.playing);
+        // A stopped bridge must not leave the widget stuck on the DJ.
+        djTimer = setTimeout(() => setDjPlaying(null), BRIDGE_FRESH_MS);
+        return;
+      }
+      setDjPlaying(null);
       if (!p.playing || !playingRef.current) return;
       if (normTitle(p.name) !== normTitle(titleRef.current)) return;
       foldAnchor(p.pos / 1000 + Math.max(0, Date.now() - p.at) / 1000);
@@ -282,6 +299,7 @@ export function useNowPlaying() {
 
     return () => {
       clearTimeout(clearTimer);
+      clearTimeout(djTimer);
       off();
       offProgress?.();
     };
@@ -313,7 +331,7 @@ export function useNowPlaying() {
 
   // Album art is looked up over HTTP by the main process, keyed on the track.
   useEffect(() => {
-    if (!np.trackKey || !window.player) return;
+    if (dj || !np.trackKey || !window.player) return;
     let cancelled = false;
     const key = np.trackKey;
     window.player
@@ -328,7 +346,7 @@ export function useNowPlaying() {
     };
     // artist/title/album are constant for a given trackKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [np.trackKey, artNonce]);
+  }, [np.trackKey, artNonce, dj]);
 
   const setVolume = useCallback((level: number) => {
     const v = Math.max(0, Math.min(1, level));
@@ -357,5 +375,8 @@ export function useNowPlaying() {
     window.player?.repeat();
   }, []);
 
-  return { np, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat };
+  // Keep receiving Windows updates underneath the DJ so the next song is
+  // ready when the break ends. Narration has no song key, artwork or lyrics.
+  const current = dj ? { ...EMPTY, playing: djPlaying, caps: np.caps, volume: np.volume } : np;
+  return { np: current, dj, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat };
 }

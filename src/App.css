@@ -2211,6 +2211,136 @@ svg {
         linear-gradient(160deg, #1d1d21, #0b0b0d);
 }
 
+/* Spotify DJ commentary */
+.dj-bg {
+    position: absolute;
+    inset: 0;
+    opacity: var(--bg-k);
+    background:
+        radial-gradient(ellipse 82% 155% at 10% 0%, #1287ce, transparent 72%),
+        linear-gradient(125deg, #0a59b8, #113478 85%);
+}
+
+.dj-screen {
+    position: relative;
+    grid-area: top;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 76px;
+    padding: 0 9px;
+}
+
+.dj-screen.expanded {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    gap: 18px;
+    height: min(var(--widget-w), calc(var(--panel-h) + 76px));
+}
+
+.fullscreen .dj-screen {
+    height: auto;
+    zoom: 1.6;
+}
+
+.dj-caption {
+    display: grid;
+    gap: 2px;
+    color: #c5e5ff;
+    font-size: 12px;
+}
+
+.dj-caption strong {
+    color: white;
+    font-size: 16px;
+    letter-spacing: -0.03em;
+}
+
+.expanded .dj-caption strong {
+    font-size: 21px;
+}
+
+.dj-orb {
+    position: relative;
+    width: 58px;
+    aspect-ratio: 1;
+    filter: drop-shadow(0 6px 12px #062d7a55);
+}
+
+.expanded .dj-orb {
+    width: min(42%, 142px);
+}
+
+.dj-orb i {
+    position: absolute;
+    inset: 2%;
+    border-radius: 46% 54% 42% 58% / 59% 52% 48% 41%;
+    background: #1eade4;
+    animation: dj-turn 4.8s linear infinite;
+}
+
+.dj-orb i:nth-child(2) {
+    inset: 7% 3% 8% 6%;
+    background: #1ed7bc;
+    animation: dj-turn 3.2s linear -1.1s infinite reverse;
+}
+
+.dj-orb i:last-child {
+    inset: 11% 10% 13% 9%;
+    background: linear-gradient(140deg, #5bffb0, #19e68c 60%);
+    animation-duration: 2.4s;
+}
+
+.dj-wave {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 36%;
+    margin-left: auto;
+    color: #7dffcf;
+    mask-image: linear-gradient(90deg, transparent, black 24% 76%, transparent);
+}
+
+.expanded .dj-wave {
+    margin: 0;
+    width: 44%;
+}
+
+.dj-wave i {
+    width: 3px;
+    border-radius: 2px;
+    background: currentColor;
+    animation: dj-speak 850ms ease-in-out infinite;
+}
+
+.dj:not(.is-playing) .dj-screen i {
+    animation-play-state: paused;
+}
+
+.dj:not(.is-playing) .dj-wave {
+    opacity: 0.45;
+}
+
+.dj .ctrl-right, .dj .fs-bar > :not(:last-child) {
+    visibility: hidden;
+}
+
+@keyframes dj-turn {
+    to { transform: rotate(1turn); }
+}
+
+@keyframes dj-speak {
+    0%, 100% { transform: scaleY(0.35); }
+    25% { transform: scaleY(1); }
+    55% { transform: scaleY(0.5); }
+    75% { transform: scaleY(0.85); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dj-screen i { animation: none; }
+}
+
 /* ── Nothing playing ── */
 .np-empty {
     position: relative;

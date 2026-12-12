@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type EventCallback } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PlayerBridge, SmtcEvent, UpdateState } from "../types/player.d.ts";
+import type { BridgedProgress, PlayerBridge, SmtcEvent, UpdateState } from "../types/player.d.ts";
 
 /** listen() is async; the page wants a plain unsubscribe back. */
 function on<T>(event: string, cb: EventCallback<T>): () => void {
@@ -74,7 +74,7 @@ function bridge(): PlayerBridge {
     onSpicyLyrics: (cb) => on("spicy:lyricsArrived", () => cb()),
     getNext: (req) => invoke("bridge_next", { req }),
     onBridgedTrack: (cb) => on("bridge:track", () => cb()),
-    onBridgedProgress: (cb) => on<{ pos: number; at: number; playing: boolean; name: string | null }>("bridge:progress", (e) => cb(e.payload)),
+    onBridgedProgress: (cb) => on<BridgedProgress>("bridge:progress", (e) => cb(e.payload)),
 
     spicyKeyStatus: () => invoke("spicy_key_status"),
     connectSpicyKey: () => invoke("spicy_key_connect"),

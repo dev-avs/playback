@@ -36,6 +36,22 @@
 
   const log = (...a) => console.log("[player-bridge]", ...a);
 
+  // Spotify marks the spoken item separately from the DJ mix it belongs to.
+  // DJ contexts can identify themselves by playlist URI or lexicon_set_type.
+  const DJ_PLAYLISTS = new Set([
+    "spotify:playlist:37i9dQZF1EYkqdzj48dyYq",
+    "spotify:playlist:37i9dQZF1EYkqdzj8OSOas",
+    "spotify:playlist:37i9dQZF1EYkqdzjdvy3mw",
+    "spotify:playlist:37i9dQZF1EYkqdzjicdiyA",
+    "spotify:playlist:37i9dQZF1EYkqdzjmSSxKE",
+    "spotify:playlist:37i9dQZF1EYkqdzjrzxMWI",
+  ]);
+
+  function isDjNarration(data) {
+    return data?.item?.metadata?.is_narration === "true" &&
+      (data.context?.metadata?.lexicon_set_type === "your_dj" || DJ_PLAYLISTS.has(data.context?.uri));
+  }
+
   /**
    * The track Spotify is actually playing, straight from the client.
    *
@@ -46,6 +62,7 @@
    * a remix. An exact uri from the client sidesteps the entire question.
    */
   function readTrack() {
+    if (isDjNarration(Spicetify.Player?.data)) return null;
     const item =
       (Spicetify.Player && Spicetify.Player.data && Spicetify.Player.data.item) || null;
     const uri = item && item.uri;
@@ -626,24 +643,25 @@
 
   async function pushProgress() {
     try {
-      const pos = Spicetify.Player.getProgress();
-      if (typeof pos === "number" && Number.isFinite(pos)) {
-        const item = Spicetify.Player.data && Spicetify.Player.data.item;
+      const data = Spicetify.Player.data;
+      const dj = isDjNarration(data);
+      const pos = dj ? 0 : Spicetify.Player.getProgress();
+      if (Number.isFinite(pos)) {
         await rawFetch(PROGRESS_ENDPOINT, {
           method: "POST",
           headers: { "Content-Type": "text/plain" },
           body: JSON.stringify({
+            dj,
             pos,
             at: Date.now(),
             playing: Spicetify.Player.isPlaying(),
-            name: (item && item.name) || null,
+            name: data?.item?.name || null,
           }),
         });
       }
     } catch (e) {
       /* player closed — push() already reports that */
     }
-    setTimeout(pushProgress, PROGRESS_MS);
   }
 
   async function start() {
@@ -658,6 +676,7 @@
     // has finished reacting to the same change through SMTC.
     try {
       Spicetify.Player.addEventListener("songchange", () => {
+        pushProgress();
         push();
         // Spotify updates its queue a moment after songchange, so the push
         // above can still name the old "next" (often the song now playing).
@@ -666,6 +685,7 @@
         pushCachedLyrics(); // bumps lookupGeneration synchronously
         prefetchLyrics(lookupGeneration);
       });
+      Spicetify.Player.addEventListener("onplaypause", pushProgress);
     } catch (e) {
       log("could not subscribe to songchange", e);
     }
@@ -678,6 +698,7 @@
     prefetchLyrics(lookupGeneration);
     pollLookups();
     pushProgress();
+    setInterval(pushProgress, PROGRESS_MS);
   }
 
   start();
