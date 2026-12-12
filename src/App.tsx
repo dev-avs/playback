@@ -527,20 +527,14 @@ function Units({
   return <>{out}</>;
 }
 
-function DjScreen({ playing, expanded }: { playing: boolean; expanded: boolean }) {
+/** The DJ's cover: a ring bending as it talks, two fainter ones trailing it. */
+function DjCover() {
   return (
-    <div className={`dj-screen${expanded ? " expanded" : ""}`} role="status">
-      <div className="dj-orb" aria-hidden="true"><i /><i /><i /></div>
-      <div className="dj-caption">
-        <strong>Spotify DJ</strong>
-        <span>{playing ? "Speaking" : "Paused"}</span>
-      </div>
-      <div className="dj-wave" aria-hidden="true">
-        {[3, 5, 9, 6, 16, 25, 11, 18, 8, 14, 29, 36, 22, 13, 8, 17, 26, 13, 19, 10, 6, 8, 4].map((h, i) => (
-          <i key={i} style={{ height: h, animationDelay: `-${i * 173}ms` }} />
-        ))}
-      </div>
-    </div>
+    <svg className="art dj-cover" viewBox="0 0 100 100" role="img" aria-label="Spotify DJ">
+      <path />
+      <path />
+      <path />
+    </svg>
   );
 }
 
@@ -794,7 +788,7 @@ export default function App() {
   const hoveredRef = useRef(false);
 
   // capture only while the visualiser is actually on screen
-  const { barRefs, live: barsLive } = useAudioBars(!dj && artMode && np.playing && showVisualizer);
+  const { barRefs, live: barsLive } = useAudioBars(artMode && np.playing && showVisualizer);
 
   // Hide when nothing is playing, after a moment: a track change empties the
   // title for an instant, and the app starts before the first SMTC state.
@@ -1731,7 +1725,7 @@ export default function App() {
       // short); the morph sizes it once it is over
       if (morphingRef.current) return;
       window.player?.resizeTo(h + STAGE_PAD * 2, hoveredRef.current);
-      if (el.matches(".art-mode, .fullscreen, .dj")) return;
+      if (el.classList.contains("art-mode") || el.classList.contains("fullscreen")) return;
       const panel = el.classList.contains("lyrics-open") ? el.querySelector<HTMLElement>(":scope > .lyrics-panel") : null;
       lastNormalRef.current = {
         h,
@@ -1788,7 +1782,7 @@ export default function App() {
   // Re-attached whenever the panel element is replaced: it is absent while
   // nothing plays and unmounted in album mode, and a listener left on the old
   // node made the wheel do nothing at all.
-  const panelMounted = !artMode && !!np.title;
+  const panelMounted = !artMode && (!!np.title || dj);
   useEffect(() => {
     const el = lyricsPanelRef.current;
     if (!el) return;
@@ -1962,11 +1956,15 @@ export default function App() {
   const playing = np.playing;
   const platform = appLabel(np.appId);
   const hasTrack = !!np.title || dj;
+  // The DJ talking shows like a song, but np stays empty: nothing looks up
+  // lyrics, artwork or a next track for it.
+  const title = dj ? "Up next" : np.title;
+  const artist = dj ? "DJ X" : np.artist;
   // Nothing to show and nothing to do about it, so the panel stays shut and Aa
   // is greyed. lyricsOpen itself is left alone: the next song with lyrics opens
   // the way the user left it.
-  const noLyrics = lyricsStatus === "none" && !(spotifyAuth && !spotifyAuth.signedIn);
-  const showLyrics = !dj && lyricsOpen && !noLyrics;
+  const noLyrics = !dj && lyricsStatus === "none" && !(spotifyAuth && !spotifyAuth.signedIn);
+  const showLyrics = lyricsOpen && !noLyrics;
 
   if (!hasTrack) {
     // Nothing playing: Playback's own card, the logo's middle line sweeping
@@ -2030,7 +2028,7 @@ export default function App() {
           "widget",
           fullscreen && "fullscreen",
           fullscreen && fsSwap && "fs-swap",
-          fullscreen && !dj && fsHideCover && "fs-no-cover",
+          fullscreen && fsHideCover && "fs-no-cover",
           // Without lyrics every layout shows as split does; the choice is
           // kept, so lyrics coming back return to it.
           fsDominant && showLyrics && "fs-dominant",
@@ -2041,7 +2039,7 @@ export default function App() {
           hovered && "hovered",
           showLyrics && "lyrics-open",
           dj && "dj",
-          !dj && artMode && "art-mode",
+          artMode && "art-mode",
           dragging && "dragging",
           spinCover && "spin-cover",
           playing && "is-playing",
@@ -2050,7 +2048,7 @@ export default function App() {
           !showArtist && "no-artist",
           !showTimes && "no-times",
           !showProgress && "no-progress",
-          (dj || !showShuffleRepeat) && "no-shufrep",
+          !showShuffleRepeat && "no-shufrep",
           !showVolume && "no-volume",
           pinControls && "controls-pinned",
           tintBar && "tint-bar",
@@ -2069,7 +2067,7 @@ export default function App() {
         }}
       >
         {dj ? (
-          <div className="dj-bg" />
+          <div className="dj-bg"><i /><i /><i /></div>
         ) : fullscreen && fsBackground === "none" ? (
           <div className="widget-bg fs-plain-bg" />
         ) : fullscreen && fsBackground === "colors" && coverColors ? (
@@ -2120,9 +2118,7 @@ export default function App() {
             </span>
           </button>
         )}
-        {dj ? (
-          <DjScreen playing={playing} expanded={artMode || lyricsOpen || fullscreen} />
-        ) : <div className="top">
+        <div className="top">
           <div
             className="art-wrap"
             onClick={() => {
@@ -2132,7 +2128,7 @@ export default function App() {
             }}
             style={{ cursor: fullscreen ? "default" : "pointer" }}
           >
-            <img
+            {dj ? <DjCover /> : <img
               className="art"
               src={art}
               alt="album art"
@@ -2142,7 +2138,7 @@ export default function App() {
               onError={(e) => {
                 e.currentTarget.src = ART_FALLBACK;
               }}
-            />
+            />}
             {/* In art mode the cover fills the widget, so there is no bare
                 surface left to drag the window by. This strip gives one back,
                 inset past the back button. */}
@@ -2181,11 +2177,11 @@ export default function App() {
             {/* Only while a sung line is current: an instrumental break's
                 marker is not something to read, and before the first line
                 there is nothing to show, so the pill stays away for both. */}
-            {artMode && showLyrics && dynamicLyrics[currentIdx] && !dynamicLyrics[currentIdx].gap && (
+            {artMode && !dj && showLyrics && dynamicLyrics[currentIdx] && !dynamicLyrics[currentIdx].gap && (
               <div
                 className="art-lyric-overlay"
                 lang={lyricLang}
-                style={{ bottom: hovered ? 110 : artCompact ? 80 : 10 }}
+                style={{ bottom: hovered ? 110 : artCompact ? 87 : 10 }}
               >
                 {/* Album mode shows the line as a whole — no per-word
                     highlight, no letter wave. Keyed so each new line
@@ -2209,8 +2205,8 @@ export default function App() {
                 >
                   <div className="art-mini-row">
                     <div className="art-mini-info">
-                      <PanText className="art-mini-title" text={np.title} hovered={hovered} speed={panSpeed} />
-                      <PanText className="art-mini-artist" text={np.artist} hovered={hovered} speed={panSpeed} />
+                      <PanText className="art-mini-title" text={title} hovered={hovered} speed={panSpeed} />
+                      <PanText className="art-mini-artist" text={artist} hovered={hovered} speed={panSpeed} />
                     </div>
                     <div
                       className={[
@@ -2264,7 +2260,7 @@ export default function App() {
                       title={showTotal ? "Song length · click for time left" : "Time left · click for song length"}
                       onClick={toggleTotal}
                     >
-                      {showTotal ? fmt(duration) : fmt(duration - elapsed, true)}
+                      {showTotal || dj ? fmt(duration) : fmt(duration - elapsed, true)}
                     </span>
                   </div>
                 </div>
@@ -2347,8 +2343,8 @@ export default function App() {
           </div>
           {!artMode && (
             <div className="info">
-              <PanText className="title" text={np.title} hovered={hovered} speed={panSpeed} />
-              <PanText className="artist" text={np.artist} hovered={hovered} speed={panSpeed} />
+              <PanText className="title" text={title} hovered={hovered} speed={panSpeed} />
+              <PanText className="artist" text={artist} hovered={hovered} speed={panSpeed} />
             </div>
           )}
           {!artMode && showNext && nextUp && (
@@ -2365,7 +2361,7 @@ export default function App() {
               {nextUp.image && <img className="next-up-art" src={nextUp.image} alt="" draggable={false} />}
             </button>
           )}
-        </div>}
+        </div>
 
         {/* lyrics panel */}
         {panelMounted && (
@@ -2381,7 +2377,12 @@ export default function App() {
               updateLineHover();
             }}
           >
-            {lyricsStatus !== "ok" ? (
+            {dj ? (
+              <div className="dj-note" role="status">
+                <strong>Lyrics aren't available with the DJ</strong>
+                <span>The DJ mixes songs and voiceovers together, so there's nothing to line lyrics up with while it talks. They're back with the next song.</span>
+              </div>
+            ) : lyricsStatus !== "ok" ? (
               <div className="lyrics-empty">
                 {lyricsStatus === "loading" ? (
                   // skeleton rather than a spinner: it occupies the shape the
@@ -2541,7 +2542,7 @@ export default function App() {
           </div>
         )}
 
-        {!artMode && showLyrics && outOfSync && (
+        {!artMode && !dj && showLyrics && outOfSync && (
           <button
             className="sync-btn"
             onClick={syncToCurrentLine}
@@ -2551,9 +2552,9 @@ export default function App() {
           </button>
         )}
 
-        {(!artMode || dj) && (
+        {!artMode && (
           <>
-            {!dj && <div className="scrubber">
+            <div className="scrubber">
               <input
                 type="range"
                 className="scrub"
@@ -2572,9 +2573,9 @@ export default function App() {
                   } as React.CSSProperties
                 }
               />
-            </div>}
+            </div>
 
-            {!dj && <div className="times">
+            <div className="times">
               <span className="time-el" ref={timeElRef}>
                 {fmt(elapsed)}
               </span>
@@ -2598,9 +2599,9 @@ export default function App() {
                 title={showTotal ? "Song length · click for time left" : "Time left · click for song length"}
                 onClick={toggleTotal}
               >
-                {showTotal ? fmt(duration) : fmt(duration - elapsed, true)}
+                {showTotal || dj ? fmt(duration) : fmt(duration - elapsed, true)}
               </span>
-            </div>}
+            </div>
 
             <div className="controls">
               <div

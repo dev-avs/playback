@@ -28,6 +28,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.7.1",
+    date: "2026-12-12",
+    changes: {
+      appearance: [
+        "Redesigned the Spotify DJ screen: its own animated cover and background, and a note in place of the lyrics",
+        "Redesigned the album mode controls: larger title and artist straight on the cover, a full-width seek bar and the times under it",
+      ],
+    },
+  },
+  {
     version: "1.7.0",
     date: "2026-12-11",
     changes: {

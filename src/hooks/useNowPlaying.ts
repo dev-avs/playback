@@ -177,10 +177,11 @@ export function useNowPlaying() {
   );
 
   const getPosition = useCallback(() => {
+    if (dj) return 0; // speech has no length to be along in
     const pos = predictedNow();
     const dur = durationRef.current;
     return dur > 0 ? Math.min(pos, dur) : pos;
-  }, [predictedNow]);
+  }, [predictedNow, dj]);
 
   useEffect(() => {
     const bridge = window.player;
@@ -383,6 +384,6 @@ export function useNowPlaying() {
 
   // Keep receiving Windows updates underneath the DJ so the next song is
   // ready when the break ends. Narration has no song key, artwork or lyrics.
-  const current = dj ? { ...EMPTY, playing: djPlaying ?? np.playing, caps: np.caps, volume: np.volume } : np;
+  const current = dj ? { ...EMPTY, appId: np.appId, playing: djPlaying ?? np.playing, caps: np.caps, volume: np.volume } : np;
   return { np: current, dj, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat };
 }
