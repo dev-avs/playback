@@ -86,9 +86,15 @@ const normTitle = (s: string | null | undefined) =>
 
 export function useNowPlaying() {
   const [np, setNp] = useState<NowPlaying>(EMPTY);
-  // null outside a DJ break, false when the narration is paused.
+  // From the extension: null outside a DJ break, false when the narration is paused.
   const [djPlaying, setDjPlaying] = useState<boolean | null>(null);
-  const dj = djPlaying !== null;
+  // Windows shows the narration too, as "Up next" by "DJ X" with no length. The
+  // extension's flag can come after that title or clear before it changes, and
+  // the plain "Up next" card flashed in between. The title counts on its own
+  // because the length can still be the last song's for a moment.
+  const djInWindows =
+    /spotify/i.test(np.appId) && np.artist === "DJ X" && (np.title === "Up next" || !np.duration);
+  const dj = djPlaying !== null || djInWindows;
   const [connected, setConnected] = useState(false);
 
   // Predicted clock: advances with wall time; SMTC updates fold in gently
@@ -377,6 +383,6 @@ export function useNowPlaying() {
 
   // Keep receiving Windows updates underneath the DJ so the next song is
   // ready when the break ends. Narration has no song key, artwork or lyrics.
-  const current = dj ? { ...EMPTY, playing: djPlaying, caps: np.caps, volume: np.volume } : np;
+  const current = dj ? { ...EMPTY, playing: djPlaying ?? np.playing, caps: np.caps, volume: np.volume } : np;
   return { np: current, dj, connected, getPosition, seek, togglePlay, setVolume, toggleShuffle, cycleRepeat };
 }

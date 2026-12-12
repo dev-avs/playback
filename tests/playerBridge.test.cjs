@@ -44,3 +44,47 @@ test("the bridge only signals speech for a narrated item in a Spotify DJ context
   assert.equal(song.dj, false);
   assert.equal(song.pos, 1250);
 });
+
+test("the bridge reports the audio engine's position, unless it stands still", async () => {
+  const events = {};
+  const progress = [];
+  let position = 5000;
+  let step = 250;
+  const Spicetify = {
+    Player: {
+      data: { item: { uri: "spotify:track:a", name: "Song" } },
+      addEventListener(name, cb) { events[name] = cb; },
+      getProgress: () => 9000,
+      isPlaying: () => true,
+    },
+    Platform: {
+      PlaybackAPI: { _isLocal: true },
+      PlayerAPI: { _contextPlayer: { getPositionState: async () => ({ position: (position += step) }) } },
+    },
+    CosmosAsync: {},
+  };
+  const window = {
+    Spicetify,
+    async fetch(url, options) {
+      if (url.endsWith("/progress")) progress.push(JSON.parse(options.body));
+    },
+  };
+  const script = fs.readFileSync(require.resolve("../spicetify/player-bridge.js"), "utf8");
+  vm.runInNewContext(script, {
+    Spicetify, window, setInterval() {}, clearTimeout() {},
+    setTimeout: (cb, ms) => { if (ms === 250) setImmediate(cb); },
+  });
+  const next = async () => {
+    progress.length = 0;
+    await events.onplaypause();
+    return progress.pop();
+  };
+  await next();
+  position = 5000;
+  assert.equal((await next()).pos, 5500);
+  step = 0; // a client that never refreshes it
+  assert.equal((await next()).pos, 9000);
+  step = 250;
+  Spicetify.Platform.PlaybackAPI._isLocal = false; // playing on another device
+  assert.equal((await next()).pos, 9000);
+});

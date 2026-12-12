@@ -28,6 +28,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "1.7.0",
+    date: "2026-12-11",
+    changes: {
+      fixes: [
+        "Fixed lyrics running about a second early in Spotify DJ mixes. With the Spotify bridge enabled, restart Spotify once after updating.",
+        "Fixed \"Up next\" by DJ X flashing before and after the Spotify DJ screen",
+        "Fixed the DJ screen not showing for DJ X without the Spotify bridge, or before Spotify was restarted",
+      ],
+    },
+  },
+  {
     version: "1.6.9",
     date: "2026-12-11",
     changes: {

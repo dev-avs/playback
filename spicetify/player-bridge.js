@@ -641,11 +641,44 @@
   const PROGRESS_ENDPOINT = "http://127.0.0.1:8899/progress";
   const PROGRESS_MS = 1_000;
 
+  /**
+   * Where the audio itself is, or null when the client cannot say.
+   *
+   * getProgress() only counts on from when Spotify says the song started. In a
+   * DJ mix the song fades in under the one before it and that moment is off: it
+   * ran 1.1 s ahead of the sound. getPositionState asks the audio engine. Some
+   * clients leave it standing still, hence the two reads.
+   */
+  async function audioPosition() {
+    const platform = Spicetify.Platform;
+    const read = async () => {
+      const asked = Date.now();
+      const { position } = await platform.PlayerAPI._contextPlayer.getPositionState({});
+      return { pos: Number(position), at: (asked + Date.now()) / 2 };
+    };
+    try {
+      const uri = Spicetify.Player.data?.item?.uri;
+      const first = await read();
+      await new Promise((done) => setTimeout(done, 250));
+      const second = await read();
+      if (uri !== Spicetify.Player.data?.item?.uri || !Number.isFinite(second.pos)) return null;
+      return Spicetify.Player.isPlaying() && second.pos === first.pos ? null : second;
+    } catch {
+      return null;
+    }
+  }
+
   async function pushProgress() {
     try {
+      // Only this computer's audio engine counts, not another device's.
+      const local =
+        !isDjNarration(Spicetify.Player.data) &&
+        Spicetify.Platform?.PlaybackAPI?._isLocal &&
+        Spicetify.Platform.PlayerAPI?._contextPlayer?.getPositionState;
+      const audio = local ? await audioPosition() : null;
       const data = Spicetify.Player.data;
       const dj = isDjNarration(data);
-      const pos = dj ? 0 : Spicetify.Player.getProgress();
+      const pos = dj ? 0 : audio ? audio.pos : Spicetify.Player.getProgress();
       if (Number.isFinite(pos)) {
         await rawFetch(PROGRESS_ENDPOINT, {
           method: "POST",
@@ -653,7 +686,7 @@
           body: JSON.stringify({
             dj,
             pos,
-            at: Date.now(),
+            at: audio && !dj ? audio.at : Date.now(),
             playing: Spicetify.Player.isPlaying(),
             name: data?.item?.name || null,
           }),
